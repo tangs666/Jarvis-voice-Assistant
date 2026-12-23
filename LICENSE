@@ -1,27 +1,83 @@
-GNU GENERAL PUBLIC LICENSE
-Version 3, 29 June 2007
+Candy (糖果) — J.A.R.V.I.S.-Style Voice Assistant Non-Commercial & Non-Competition License
+(「糖果 Candy」贾维斯式语音助手 — 非商业且禁止参赛使用许可协议)
 
-Copyright (C) 2026 tangs666
+Copyright (c) 2026 tangs666 (https://github.com/tangs666/Jarvis-voice-Assistant)
+All rights reserved. / 保留所有权利。
 
-Everyone is permitted to copy and distribute verbatim copies
-of this license document, but changing it is not allowed.
+========================================================================
+简体中文条款（具同等法律效力）
+========================================================================
 
-                            Preamble
+1. 允许的使用范围
+   在完整保留本版权声明、作者署名（tangs666）及原始仓库链接的前提下，
+   您可以免费将本软件（含全部历史版本与最新源码、文档及展示素材）用于：
+   - 个人学习、阅读与技术研究；
+   - 非营利性的本地安装、运行与实验性修改。
 
-The GNU General Public License is a free, copyleft license for
-software and other kinds of works.
+2. 明确禁止的使用行为（未经作者 tangs666 书面授权）
+   - 禁止任何形式的商业用途：包括但不限于转售、有偿部署、SaaS/API
+     收费服务、商业产品集成、代做/付费教程/外包接单及其他盈利性变现。
+   - 禁止用于任何比赛、竞赛与评比提交：包括但不限于学科竞赛、创新创业
+     大赛、挑战杯、中国国际大学生创新大赛（互联网+）、黑客松（Hackathon）、
+     商业路演、毕业设计或课程评优答辩等冒用或直接提交参赛行为。
+   - 禁止移除、篡改或隐藏本协议、原作者署名及原始仓库来源声明。
+   - 禁止在未获作者书面同意的情况下更改本项目的授权协议或闭源再分发。
 
-[Terms and Conditions]
+3. 商业或赛事授权联系
+   如需商业授权、企业合作或赛事使用许可，请通过 GitHub Issues 或联系
+   原作者 tangs666 获取正式书面授权。
 
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
+4. 免责声明
+   本软件按“原样”（AS IS）提供，不作任何明示或暗示的担保（包括但不限于
+   适销性、特定用途适用性及不侵权担保）。在任何情况下，作者不对因使用或
+   无法使用本软件所引发的任何直接、间接、附带或后果性损害承担责任。
 
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU General Public License for more details.
+5. 第三方组件说明
+   本仓库所调用或可选下载的第三方开源库与模型（如 PyQt6、aiohttp、
+   sherpa-onnx、SenseVoiceSmall、Matcha-TTS、Vocos、Silero VAD、WeSpeaker、
+   Ollama、Keenable API 等）仍各自受其原始开源许可证与服务条款约束。
 
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <https://www.gnu.org/licenses/>.
+========================================================================
+English Terms
+========================================================================
+
+1. Permitted Uses
+   Provided that this copyright notice, author attribution (tangs666), and
+   the original repository URL are prominently retained, you are granted a
+   free, non-exclusive license to use this software (including all archived
+   versions, source code, documentation, and visual assets) solely for:
+   - Personal learning, study, and non-commercial research;
+   - Local, non-profit installation, testing, and experimentation.
+
+2. Prohibited Uses (Without Prior Written Permission from tangs666)
+   - NO COMMERCIAL USE: You may NOT sell, resell, monetize, offer as a paid
+     service/SaaS/API, integrate into commercial products, or use this
+     software for paid tutoring, freelancing, or any revenue-generating
+     purpose.
+   - NO COMPETITION / CONTEST SUBMISSION: You may NOT submit, adapt, or
+     present this software (in whole or in part) in any competition,
+     contest, hackathon, innovation/entrepreneurship challenge, "Challenge
+     Cup", "Internet+", commercial pitch, graded capstone/graduation
+     project, or academic award evaluation.
+   - You may NOT remove, obscure, or alter this license, copyright notices,
+     or original author attribution.
+   - You may NOT re-license this software under a different license or
+     redistribute it in closed-source form without written consent.
+
+3. Permission Requests
+   For commercial licensing or competition authorization, please contact
+   the copyright holder (tangs666) via GitHub Issues to obtain prior
+   written approval.
+
+4. Disclaimer of Warranty
+   THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+   OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+   IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+   LIABILITY ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE.
+
+5. Third-Party Components
+   Third-party libraries, models, and external APIs referenced or used by
+   this project (e.g., PyQt6, aiohttp, sherpa-onnx, SenseVoiceSmall,
+   Matcha-TTS, Vocos, Silero VAD, WeSpeaker, Ollama, Keenable API) remain
+   subject to their respective upstream licenses and terms of service.

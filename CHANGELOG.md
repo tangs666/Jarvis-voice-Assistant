@@ -5,6 +5,21 @@ All notable iterations of **J.A.R.V.I.S. Voice Assistant** are permanently prese
 
 ---
 
+## [v5.6.1] — Candy (糖果) Core Identity, License Protection, Explicit `v1/` Archive & GitHub Releases (2026-12-23)
+**中文**
+- **确立核心身份「糖果（Candy）」**：将默认人设 `persona` 切换为 `candy`（放在 `BUILTIN_PERSONAS` 首位，`badge="核心"`），同步更新 WebGL2 / PyQt6 顶部品牌、消息气泡、启动器、展示图及双语文档；「贾维斯式」仅代表全息交互风格与架构。
+- 协议升级为中英双语 **《非商业且禁止参赛使用许可协议》（Non-Commercial & Non-Competition License）**：允许保留署名的个人学习研究，严禁未经作者 `tangs666` 书面授权的**商业用途**与**任何比赛/竞赛/评比提交**（详见 [`LICENSE`](./LICENSE)）。
+- 在仓库根目录显式新增 `v1/`（与 `v2/` 并列，保留原版 `jarvis_gui.py` 与 `README.md`），让历史版本在 GitHub 文件树中一目了然。
+- 为 **`v1.0.0` → `v5.6.1` 全部 12 个版本**正式发布 GitHub Releases（右侧栏即可直达下载各版本源码包与双语说明）。
+
+**English**
+- **Core Identity — Candy (糖果)**: Promoted `candy` to the default persona (`badge="核心"`), updating WebGL2/PyQt6 branding, chat bubble headers, launcher, showcase visuals, and bilingual docs (`J.A.R.V.I.S.-style` describes the holographic cockpit style).
+- Updated `LICENSE` to the bilingual **Non-Commercial & Non-Competition License**: permits attributed personal learning/research only; strictly forbids commercial use and competition/contest submissions without written consent from `tangs666`.
+- Added an explicit top-level `v1/` folder alongside `v2/` so original v1.0 & v2.0 releases are immediately visible in the repository tree.
+- Published official GitHub Releases for all **12 version tags (`v1.0.0` through `v5.6.1`)**.
+
+---
+
 ## [v5.6.0] — Mark XCIX Flagship Release (2026-12-23)
 **中文**
 - 彻底禁止 Edge WebView2 静态资源缓存（`Cache-Control: no-store` 中间件 + `?v=56` 查询参数），确保升级即生效。

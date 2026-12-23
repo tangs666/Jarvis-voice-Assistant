@@ -8,6 +8,7 @@
 
   const turnBubbles = new Map();
   let cachedPresets = [];
+  let activePersonaLabel = "◈ 糖果 (Candy)";
 
   function esc(s) {
     return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -135,14 +136,17 @@
           (p.personas || []).forEach((per) => {
             const o = document.createElement("option");
             o.value = per.id; o.textContent = `${per.name} · ${per.badge}`;
-            if (per.id === p.persona) o.selected = true;
+            if (per.id === p.persona) {
+              o.selected = true;
+              activePersonaLabel = `◈ ${per.name}`;
+            }
             sel.appendChild(o);
           });
           brain.setFacts(p.facts || []);
           turnBubbles.clear();
           $("chat-scroll").innerHTML = "";
-          addMsg("notice", renderMd("◈ **J.A.R.V.I.S. Mark XCIX** WebGL2 全息驾驶舱已启动 — 搭载 **SenseVoiceSmall** 中文高精识别、**Sherpa** 本地极速神经语音与 **RTX 5060** 本地加速引擎。"));
-          (p.messages || []).slice(-10).forEach((m) => addMsg(m.role === "user" ? "user" : "assistant", renderMd(m.content), m.role === "user" ? "COMMANDER" : "◈ J.A.R.V.I.S."));
+          addMsg("notice", renderMd("◈ **糖果 (Candy)** · 贾维斯式 **Mark XCIX** WebGL2 全息驾驶舱已启动 — 搭载 **SenseVoiceSmall** 中文高精识别、**22kHz Matcha-Vocos** 本地神经语音与 **RTX 5060** 本地加速引擎。"));
+          (p.messages || []).slice(-10).forEach((m) => addMsg(m.role === "user" ? "user" : "assistant", renderMd(m.content), m.role === "user" ? "COMMANDER" : activePersonaLabel));
           break;
 
         case "STATE_CHANGED":
@@ -170,7 +174,7 @@
           const tid = msg.turn_id != null ? String(msg.turn_id) : "__default__";
           let entry = turnBubbles.get(tid);
           if (!entry) {
-            entry = addMsg("assistant", "", `◈ J.A.R.V.I.S. · ${new Date().toTimeString().slice(0, 8)}`);
+            entry = addMsg("assistant", "", `${activePersonaLabel} · ${new Date().toTimeString().slice(0, 8)}`);
             turnBubbles.set(tid, entry);
           }
           entry.text += p.delta || "";
@@ -234,6 +238,10 @@
 
         case "THEME_CHANGED":
           applyTheme(p.theme);
+          break;
+
+        case "PERSONA_CHANGED":
+          if (p.name) activePersonaLabel = `◈ ${p.name}`;
           break;
 
         case "TELEMETRY_TICK":

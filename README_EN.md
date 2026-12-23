@@ -2,13 +2,16 @@
 
 <img src="./docs/assets/hero_banner.png" alt="J.A.R.V.I.S. Mark XCIX Hero Banner" width="100%" />
 
-# ◈ J.A.R.V.I.S. Mark XCIX
+# ◈ Candy (糖果) · J.A.R.V.I.S.-Style AI Voice Cockpit (Mark XCIX)
 
-**Next-Gen Local Full-Duplex AI Voice Cockpit · WebGL2 Volumetric Plasma Core · 22 kHz Local Neural TTS · Voiceprint Lock · Keenable AI Browser Pro**
+**Her name is Candy (糖果) — J.A.R.V.I.S.-Style Holographic Voice Cockpit · WebGL2 Plasma Core · 22 kHz Local Neural TTS · Voiceprint Lock · Keenable AI Browser Pro**
+
+> 💫 **Core Identity**: **Candy (糖果)** is the assistant's core given name and soul; *"J.A.R.V.I.S.-style"* describes the holographic Iron-Man cockpit experience and architecture. `candy` is the default persona (with optional switchable Butler / Architect / Researcher modes).
 
 [简体中文](./README.md) | **English** | [CHANGELOG](./CHANGELOG.md)
 
-[![Version](https://img.shields.io/badge/Version-v5.6.0_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
+[![Identity](https://img.shields.io/badge/Core_Name-Candy_糖果-ff6b9d?style=for-the-badge)](#highlights)
+[![Version](https://img.shields.io/badge/Version-v5.6.1_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11+-00e5ff?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-WebGL2_GLSL_+_PyQt6-9370ff?style=for-the-badge)](#visual-showcase)
 [![ASR](https://img.shields.io/badge/ASR-SenseVoiceSmall_INT8-00ff9d?style=for-the-badge)](#benchmarks)
@@ -16,7 +19,7 @@
 [![VAD](https://img.shields.io/badge/VAD-Silero_+_WeSpeaker-38bdf8?style=for-the-badge)](#highlights)
 [![Search](https://img.shields.io/badge/AI_Browser-Keenable_Pro-10b981?style=for-the-badge)](https://keenable.ai)
 [![Tests](https://img.shields.io/badge/Tests-61_Passed-22c55e?style=for-the-badge)](#project-structure)
-[![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](./LICENSE)
+[![License](https://img.shields.io/badge/License-Non--Commercial_%26_No--Competition-red?style=for-the-badge)](./LICENSE)
 
 </div>
 
@@ -89,7 +92,8 @@ Every milestone is permanently preserved via Git tags and `legacy/` + `v2/` arch
 
 | Version | Codename | Highlights | Archive / Tag |
 |---|---|---|---|
-| **v5.6.0** | **Mark XCIX** | No-store WebView2 middleware, IME-safe Spacebar PTT, one-click launcher, bilingual flagship docs & visuals | `v5.6.0` |
+| **v5.6.1** | **Candy XCIX** | Promoted **Candy (糖果)** to core default identity, explicit `v1/` archive, Non-Commercial & Non-Competition License, 12 GitHub Releases | `v5.6.1` |
+| v5.6.0 | Mark XCIX | No-store WebView2 middleware, IME-safe Spacebar PTT, one-click launcher, bilingual flagship docs & visuals | `v5.6.0` |
 | v5.5.0 | Mark XCIX | Physical Spacebar dual-action (short-tap interrupt / long-press PTT) + `/api/ptt/*` | `v5.5.0` |
 | v5.4.0 | Mark XCIX | Silero VAD, WeSpeaker Voiceprint Lock, TTS/ASR anti-garble overhaul, Keenable Pro search fix | `v5.4.0` |
 | v5.3.0 | Mark XCIX | 22 kHz Matcha-Baker + Vocos TTS, persistent 24 kHz low-latency AudioPlayer, 90 ms adaptive barge-in | `v5.3.0` |
@@ -99,7 +103,7 @@ Every milestone is permanently preserved via Git tags and `legacy/` + `v2/` arch
 | v4.0.0 | Mark LXXXV | PyQt6 Stark HUD, full Keenable v0.1.88, vision/doc tools, Sentinel, ActionGuard | `v4.0.0` |
 | v3.0.0 | Foundation | Clean async architecture (`src/jarvis/`), SQLite FTS5, EventBus, secret scanner | `v3.0.0` |
 | v2.0.0 | Cyan HUD | Original Cyan HUD terminal prototype | [`v2/`](./v2/) · `v2.0.0` |
-| v1.0.0 | Prototype | Original single-file PyQt5 voice assistant | [`legacy/`](./legacy/) · `v1.0.0` |
+| v1.0.0 | Prototype | Original single-file PyQt5 voice assistant | [`v1/`](./v1/) · [`legacy/`](./legacy/) · `v1.0.0` |
 
 See [`CHANGELOG.md`](./CHANGELOG.md) for full bilingual release notes.
 
@@ -165,8 +169,9 @@ Jarvis-voice-Assistant/
 ├── docs/assets/        # Showcase banner & screenshots
 ├── scripts/            # Secret scanner & pre-commit guard
 ├── tests/              # 61 automated unit & integration tests
-├── legacy/             # Preserved v1.0 & v2.0 prototypes
+├── v1/                 # Preserved original v1.0 prototype
 ├── v2/                 # Preserved original v2.0 HUD prototype
+├── legacy/             # Preserved v1.0 & v2.0 prototypes archive
 ├── CHANGELOG.md        # Complete bilingual version history
 ├── README.md           # Chinese documentation
 └── 启动贾维斯.bat       # One-click Windows launcher
@@ -174,8 +179,19 @@ Jarvis-voice-Assistant/
 
 ---
 
+## 📜 License & Usage Restrictions (No Commercial / No Competition Use)
+
+> [!CAUTION]
+> **This repository is licensed under the Non-Commercial & Non-Competition License (Copyright © 2026 tangs666). See [`LICENSE`](./LICENSE) for full bilingual terms:**
+> - ✅ **Allowed**: Personal learning, research, and non-profit local experimentation with clear attribution (`tangs666` + original repo link).
+> - ❌ **NO Commercial Use**: Resale, paid deployment, SaaS/API monetization, commercial product integration, paid tutoring/freelancing, or any revenue-generating use is strictly prohibited without prior written consent.
+> - ❌ **NO Competition / Contest Submission**: Submitting or adapting this project for any hackathon, competition, contest, "Challenge Cup", "Internet+", commercial pitch, graded capstone/graduation project, or academic award evaluation is strictly prohibited without prior written consent.
+> - Contact `tangs666` via GitHub Issues for written authorization.
+
+---
+
 <div align="center">
 
-**License**: [GPL-3.0](./LICENSE) · Crafted with precision for next-generation local voice AI.
+**License**: [Non-Commercial & Non-Competition License](./LICENSE) · Copyright © 2026 tangs666
 
 </div>

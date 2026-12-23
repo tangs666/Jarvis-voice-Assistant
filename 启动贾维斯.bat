@@ -1,8 +1,8 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title J.A.R.V.I.S. Mark XCIX
-echo 正在启动 J.A.R.V.I.S. Mark XCIX 全息语音助手...
+title 糖果 (Candy) · 贾维斯式 Mark XCIX
+echo 正在启动 糖果 (Candy) · 贾维斯式全息语音助手...
 echo （短按空格瞬时打断 / 长按空格说话松开即发）
 echo.
 if not exist ".venv\Scripts\python.exe" (

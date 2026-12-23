@@ -2,13 +2,16 @@
 
 <img src="./docs/assets/hero_banner.png" alt="J.A.R.V.I.S. Mark XCIX Hero Banner" width="100%" />
 
-# ◈ J.A.R.V.I.S. Mark XCIX
+# ◈ 糖果（Candy）· 贾维斯式 AI 语音助手（Mark XCIX）
 
-**新一代本地全双工 AI 语音驾驶舱 · WebGL2 体积光等离子球 · 22 kHz 录音棚神经语音 · 声纹锁定 · Keenable AI 浏览器 Pro**
+**她的名字叫「糖果（Candy）」—— 贾维斯式全息交互驾驶舱 · WebGL2 体积光等离子球 · 22 kHz 录音棚神经语音 · 声纹锁定 · Keenable AI 浏览器 Pro**
+
+> 💫 **核心设定**：「**糖果（Candy）**」是作者赋予这个助手的名字与灵魂；「贾维斯式」代表她的全息 HUD 交互形态与工程架构。默认人设已锁定为 `candy`（仍可在界面右上角随时切换「管家模式 / 首席架构师 / 情报研究员」）。
 
 **简体中文** | [English](./README_EN.md) | [版本迭代日志 CHANGELOG](./CHANGELOG.md)
 
-[![Version](https://img.shields.io/badge/Version-v5.6.0_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
+[![Identity](https://img.shields.io/badge/Core_Name-糖果_Candy-ff6b9d?style=for-the-badge)](#核心特性--highlights)
+[![Version](https://img.shields.io/badge/Version-v5.6.1_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11+-00e5ff?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-WebGL2_GLSL_+_PyQt6-9370ff?style=for-the-badge)](#界面展示--visual-showcase)
 [![ASR](https://img.shields.io/badge/ASR-SenseVoiceSmall_INT8-00ff9d?style=for-the-badge)](#性能实测--benchmarks)
@@ -16,7 +19,7 @@
 [![VAD](https://img.shields.io/badge/VAD-Silero_+_WeSpeaker-38bdf8?style=for-the-badge)](#核心特性--highlights)
 [![Search](https://img.shields.io/badge/AI_Browser-Keenable_Pro-10b981?style=for-the-badge)](https://keenable.ai)
 [![Tests](https://img.shields.io/badge/Tests-61_Passed-22c55e?style=for-the-badge)](#项目结构--project-structure)
-[![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](./LICENSE)
+[![License](https://img.shields.io/badge/License-Non--Commercial_%26_No--Competition-red?style=for-the-badge)](./LICENSE)
 
 </div>
 
@@ -89,7 +92,8 @@ flowchart LR
 
 | 版本 | 代号 | 核心里程碑 | 归档 / 标签 |
 |---|---|---|---|
-| **v5.6.0** | **Mark XCIX** | 禁用 WebView2 缓存、中文输入法安全空格双模式、一键启动脚本、中英双语旗舰文档与展示图 | `v5.6.0` |
+| **v5.6.1** | **Candy XCIX** | 确立 **「糖果 (Candy)」** 为核心默认身份，新增根目录 `v1/`、非商禁赛协议、发布 12 个 GitHub Releases | `v5.6.1` |
+| v5.6.0 | Mark XCIX | 禁用 WebView2 缓存、中文输入法安全空格双模式、一键启动脚本、中英双语旗舰文档与展示图 | `v5.6.0` |
 | v5.5.0 | Mark XCIX | 物理空格键双模式（短按瞬时打断 / 长按 Push-to-Talk 松开即发）+ `/api/ptt/*` | `v5.5.0` |
 | v5.4.0 | Mark XCIX | Silero 神经 VAD、WeSpeaker 声纹锁定、TTS 乱码与 ASR 幻觉根治、Keenable Pro 联网修复 | `v5.4.0` |
 | v5.3.0 | Mark XCIX | 22 kHz 录音棚 Matcha-Baker + Vocos TTS、常驻低延迟 24 kHz 播放器、自适应 90 ms 语音打断 | `v5.3.0` |
@@ -99,7 +103,7 @@ flowchart LR
 | v4.0.0 | Mark LXXXV | PyQt6 无边框斯塔克 HUD、Keenable v0.1.88 全栈、多模态识屏/文档、哨兵监控、ActionGuard | `v4.0.0` |
 | v3.0.0 | Foundation | 模块化异步重构（`EventBus` / `StateMachine` / `MemoryStore` / `ToolRegistry` / 防泄密扫描） | `v3.0.0` |
 | v2.0.0 | Cyan HUD | 青色科幻终端原型 | [`v2/`](./v2/) · `v2.0.0` |
-| v1.0.0 | Prototype | 最初版单文件 PyQt5 语音助手 | [`legacy/`](./legacy/) · `v1.0.0` |
+| v1.0.0 | Prototype | 最初版单文件 PyQt5 语音助手 | [`v1/`](./v1/) · [`legacy/`](./legacy/) · `v1.0.0` |
 
 > 完整更新细节请查看 [`CHANGELOG.md`](./CHANGELOG.md)。
 
@@ -184,8 +188,9 @@ Jarvis-voice-Assistant/
 ├── docs/assets/        # Showcase banner & HUD screenshots
 ├── scripts/            # Secret scanner (pre-commit hook)
 ├── tests/              # 61 automated unit & integration tests
-├── legacy/             # Preserved v1.0 & v2.0 prototypes (never deleted)
+├── v1/                 # Preserved original v1.0 prototype
 ├── v2/                 # Preserved original v2.0 HUD prototype
+├── legacy/             # Preserved v1.0 & v2.0 prototypes archive
 ├── CHANGELOG.md        # Complete bilingual version history
 ├── README_EN.md        # Full English documentation
 └── 启动贾维斯.bat       # One-click Windows launcher
@@ -193,8 +198,19 @@ Jarvis-voice-Assistant/
 
 ---
 
+## 📜 开源协议与使用限制（禁止商用 · 禁止参赛）
+
+> [!CAUTION]
+> **本项目采用《非商业且禁止参赛使用许可协议》（Copyright © 2026 tangs666），详见 [`LICENSE`](./LICENSE)：**
+> - ✅ **允许**：保留作者署名（`tangs666`）与原始仓库链接的前提下，用于**个人学习、研究与非营利本地实验**。
+> - ❌ **严禁商用**：未经作者书面授权，禁止转售、有偿部署、SaaS/收费 API、商业产品集成、代做/付费教程或任何盈利性变现。
+> - ❌ **严禁参赛**：未经作者书面授权，禁止用于任何**学科竞赛、挑战杯、互联网+、黑客松（Hackathon）、创新创业大赛、商业路演、毕业设计或课程评比提交**。
+> - 如需商业或赛事授权，请通过 GitHub Issues 联系原作者 `tangs666`。
+
+---
+
 <div align="center">
 
-**License**: [GPL-3.0](./LICENSE) · Crafted with precision for next-generation local voice AI.
+**License**: [Non-Commercial & Non-Competition License](./LICENSE) · Copyright © 2026 tangs666
 
 </div>

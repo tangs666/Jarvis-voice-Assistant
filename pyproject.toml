@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jarvis-voice-assistant"
-version = "4.0.0"
-description = "J.A.R.V.I.S. Mark LXXXV — Holographic AI Voice OS with Full-Stack Keenable AI Browser"
+version = "5.6.1"
+description = "Candy (糖果) · J.A.R.V.I.S.-Style Mark XCIX — Full-Duplex AI Voice Cockpit with WebGL2 HUD, Voiceprint Lock & Keenable Pro"
 readme = "README.md"
-license = { text = "GPL-3.0-or-later" }
+license = { text = "Non-Commercial & Non-Competition License (No Commercial / No Competition Use)" }
 requires-python = ">=3.10"
 dependencies = [
     "PyQt6>=6.6",

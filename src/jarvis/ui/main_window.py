@@ -149,7 +149,7 @@ class JarvisHUDWindow(QMainWindow):
         self._space_hold_timer.setInterval(180)
         self._space_hold_timer.timeout.connect(self._begin_space_ptt)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
-        self.setWindowTitle(f"J.A.R.V.I.S. {__codename__} (v{__version__}) // STARK TACTICAL HUD")
+        self.setWindowTitle(f"糖果 (Candy) · 贾维斯式 {__codename__} (v{__version__}) // STARK TACTICAL HUD")
         self.resize(1360, 820)
         self.setMinimumSize(1020, 650)
 
@@ -196,7 +196,7 @@ class JarvisHUDWindow(QMainWindow):
         tb.setContentsMargins(16, 0, 10, 0)
         tb.setSpacing(8)
 
-        brand = QLabel(f"◈ J.A.R.V.I.S.  {__codename__}")
+        brand = QLabel(f"◈ 糖果 (Candy) · {__codename__}")
         brand.setObjectName("BrandTitle")
         tb.addWidget(brand)
 

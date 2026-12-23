@@ -71,7 +71,7 @@ class AudioConfig(BaseModel):
     voiceprint_model_path: str = ""
     voiceprint_profile_path: str = "data/voiceprint.npy"
     continuous_listening: bool = False
-    wake_words: list[str] = Field(default_factory=lambda: ["贾维斯", "jarvis", "糖果"])
+    wake_words: list[str] = Field(default_factory=lambda: ["糖果", "candy", "贾维斯", "jarvis"])
     interrupt_keywords: list[str] = Field(
         default_factory=lambda: [
             "停一停",
@@ -109,7 +109,7 @@ class TTSConfig(BaseModel):
     muted: bool = False
     sherpa_model_path: str = ""
     sherpa_speed: float = Field(default=1.08, ge=0.5, le=2.0)
-    voice: str = "zh-CN-YunxiNeural"
+    voice: str = "zh-CN-XiaoxiaoNeural"
     rate: str = "+6%"
     pitch: str = "-2Hz"
     volume: str = "+0%"
@@ -151,7 +151,7 @@ class MemoryConfig(BaseModel):
 
 
 class AppConfig(BaseModel):
-    persona: str = "jarvis"
+    persona: str = "candy"
     llm: LLMConfig = Field(default_factory=LLMConfig)
     keenable: KeenableConfig = Field(default_factory=KeenableConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
