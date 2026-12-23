@@ -1,0 +1,506 @@
+"""Non-blocking microphone recorder with AdaptiveVAD, live speech status & energy/keyword barge-in."""
+
+from __future__ import annotations
+
+import queue
+import re
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+
+import numpy as np
+
+from jarvis.audio.asr import ASREngine, is_noise_hallucination
+from jarvis.audio.vad import AdaptiveVAD, AudioAnalyzer, AudioFrameMetrics, SileroVAD, _find_silero_vad_model
+from jarvis.audio.voiceprint import VoiceprintVerifier
+from jarvis.config import AudioConfig
+
+_ECHO_FILLERS = frozenset({"吧", "啊", "嗯", "哦", "呢", "的", "了", "呵", "哈", "唔", "额"})
+_REPEATED_STOP_RE = re.compile(r"^(?:停|听一听|停一下|别说|不要说|别念|安静|闭嘴|打住|暂停|停止|算了|stop)+[啊呀吧啦了]*$", re.IGNORECASE)
+
+
+def is_interrupt_only_command(text: str, interrupt_keywords: list[str]) -> bool:
+    """Return True if utterance is purely a stop/interrupt command rather than a new query."""
+    cleaned = text.strip().strip("。！？，,.!?、；; \t\r\n").lower()
+    if not cleaned or len(cleaned) > 10:
+        return False
+    if _REPEATED_STOP_RE.fullmatch(cleaned):
+        return True
+    for raw_kw in interrupt_keywords:
+        kw = raw_kw.strip().lower()
+        if not kw:
+            continue
+        if cleaned == kw:
+            return True
+        if len(kw) >= 2 and kw in cleaned and len(cleaned) <= len(kw) + 2:
+            return True
+    return False
+
+
+class AudioRecorder:
+    """Captures mic audio via sounddevice, runs VAD, and dispatches transcribed utterances."""
+
+    def __init__(
+        self,
+        config: AudioConfig,
+        asr: ASREngine,
+        *,
+        on_level: Callable[[AudioFrameMetrics], None] | None = None,
+        on_transcript: Callable[[str], None] | None = None,
+        on_barge_in: Callable[[str], None] | None = None,
+        on_status: Callable[[str], None] | None = None,
+        on_log: Callable[[str, str], None] | None = None,
+        is_speaking_fn: Callable[[], bool] | None = None,
+        playback_rms_fn: Callable[[], float] | None = None,
+        enable_energy_barge_in: bool = True,
+        voiceprint: VoiceprintVerifier | None = None,
+        on_voiceprint_event: Callable[[dict], None] | None = None,
+        language: str = "zh",
+    ) -> None:
+        self.config = config
+        self.asr = asr
+        self._on_level = on_level
+        self._on_transcript = on_transcript
+        self._on_barge_in = on_barge_in
+        self._on_status = on_status
+        self._on_log = on_log
+        self._is_speaking_fn = is_speaking_fn
+        self._playback_rms_fn = playback_rms_fn
+        self._enable_energy_barge_in = enable_energy_barge_in
+        self._voiceprint = voiceprint
+        self._on_voiceprint_event = on_voiceprint_event
+        self._language = language
+
+        self._analyzer = AudioAnalyzer(sample_rate=config.sample_rate, num_bands=32)
+        self._vad_kind = "adaptive"
+        self._vad: AdaptiveVAD | SileroVAD = self._build_vad(config)
+        preroll_len = max(1, config.vad_preroll_ms // max(10, config.block_ms))
+        self._barge_preroll: deque[np.ndarray] = deque(maxlen=preroll_len)
+        self._barge_loud_buffer: list[np.ndarray] = []
+        self._frame_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=200)
+        self._running = False
+        self._listening = False
+        self._was_in_speech = False
+        self._was_speaking = False
+        self._last_speaking_end_ts = 0.0
+        self._last_barge_in_ts = 0.0
+        self._speaking_mic_floor = 0.012
+        self._barge_loud_frames = 0
+        self._ptt_active = False
+        self._ptt_frames: list[np.ndarray] = []
+        self._ptt_started_stream = False
+        self._ptt_lock = threading.Lock()
+        self._stream = None
+        self._worker: threading.Thread | None = None
+
+    def _build_vad(self, config: AudioConfig) -> AdaptiveVAD | SileroVAD:
+        if getattr(config, "use_silero_vad", True) and config.sample_rate == 16000:
+            silero_path = _find_silero_vad_model()
+            if silero_path is not None:
+                try:
+                    vad = SileroVAD(
+                        silero_path,
+                        sample_rate=config.sample_rate,
+                        block_ms=config.block_ms,
+                        threshold=getattr(config, "silero_vad_threshold", 0.52),
+                        silence_ms=config.vad_silence_ms,
+                        preroll_ms=config.vad_preroll_ms,
+                        min_speech_ms=config.vad_min_speech_ms,
+                    )
+                    self._vad_kind = "silero_vad"
+                    return vad
+                except Exception:
+                    pass
+        self._vad_kind = "adaptive"
+        return AdaptiveVAD(
+            sample_rate=config.sample_rate,
+            block_ms=config.block_ms,
+            silence_ms=config.vad_silence_ms,
+            preroll_ms=config.vad_preroll_ms,
+            min_speech_ms=config.vad_min_speech_ms,
+            energy_multiplier=config.vad_energy_multiplier,
+            min_threshold=config.vad_min_threshold,
+        )
+
+    @property
+    def vad_kind(self) -> str:
+        return self._vad_kind
+
+    @property
+    def is_listening(self) -> bool:
+        return self._listening
+
+    @property
+    def is_ptt_active(self) -> bool:
+        with self._ptt_lock:
+            return self._ptt_active
+
+    def start_ptt(self) -> bool:
+        """Start Push-to-Talk capture (bypass VAD pause cut-off until stop_ptt is called)."""
+        if self.asr.name == "disabled":
+            if self._on_log:
+                self._on_log("语音识别引擎尚未加载完成，请稍候重试。", "WARN")
+            return False
+        if not self.has_input_device():
+            if self._on_log:
+                self._on_log("未检测到麦克风输入设备。", "WARN")
+            return False
+
+        self._vad.reset()
+        started_here = False
+        if not self._running:
+            if not self.start():
+                return False
+            started_here = True
+            # Keep continuous listening badge off when stream was opened purely for PTT
+            self._listening = False
+
+        with self._ptt_lock:
+            self._ptt_frames.clear()
+            self._ptt_active = True
+            if started_here:
+                self._ptt_started_stream = True
+        self._vad.reset()
+        self._was_in_speech = True
+        if self._on_status:
+            self._on_status("🎙️ 按住空格说话中…（松开立即发送）")
+        if self._on_log:
+            self._on_log("🎙️ 空格按住说话已启动", "INFO")
+        return True
+
+    def stop_ptt(self, *, submit: bool = True) -> bool:
+        """Finish Push-to-Talk capture and immediately transcribe + submit in background."""
+        with self._ptt_lock:
+            if not self._ptt_active:
+                return False
+            self._ptt_active = False
+            frames = list(self._ptt_frames)
+            self._ptt_frames.clear()
+            started_stream = self._ptt_started_stream
+            self._ptt_started_stream = False
+
+        # Drain any trailing unread audio frames before stop() discards _frame_queue
+        while True:
+            try:
+                tail = self._frame_queue.get_nowait()
+                if tail.size > 0:
+                    frames.append(tail.copy())
+            except queue.Empty:
+                break
+
+        self._was_in_speech = False
+        if started_stream:
+            self.stop()
+        self._vad.reset()
+
+        if submit and frames:
+            if self._on_log:
+                self._on_log("⚡ 空格松开，正在识别...", "INFO")
+            utterance = np.concatenate(frames)
+            threading.Thread(
+                target=self._finish_utterance,
+                args=(utterance,),
+                kwargs={"from_ptt": True},
+                daemon=True,
+                name="JarvisPTTTranscribe",
+            ).start()
+        elif self._on_status:
+            self._on_status("待命聆听中...")
+        return True
+
+    @staticmethod
+    def has_input_device() -> bool:
+        try:
+            import sounddevice as sd
+
+            devices = sd.query_devices()
+            return any(d.get("max_input_channels", 0) > 0 for d in devices)
+        except Exception:
+            return False
+
+    def set_asr(self, asr: ASREngine) -> None:
+        self.asr = asr
+
+    def start(self) -> bool:
+        if self._running:
+            self._listening = True
+            return True
+        if self.asr.name == "disabled":
+            if self._on_log:
+                self._on_log("语音识别引擎尚未加载完成，请稍候重试。", "WARN")
+            return False
+        if not self.has_input_device():
+            if self._on_log:
+                self._on_log("未检测到麦克风输入设备。", "WARN")
+            return False
+
+        try:
+            import sounddevice as sd
+
+            blocksize = max(160, int(self.config.sample_rate * self.config.block_ms / 1000))
+
+            def _callback(indata: np.ndarray, frames: int, time_info: object, status: object) -> None:
+                if not self._running:
+                    return
+                frame = indata[:, 0].copy() if indata.ndim > 1 else indata.copy()
+                try:
+                    self._frame_queue.put_nowait(frame)
+                except queue.Full:
+                    pass
+
+            self._running = True
+            self._listening = True
+            self._was_in_speech = False
+            self._barge_loud_frames = 0
+            self._barge_preroll.clear()
+            self._barge_loud_buffer.clear()
+            self._vad.reset()
+            self._stream = sd.InputStream(
+                samplerate=self.config.sample_rate,
+                channels=1,
+                dtype="float32",
+                blocksize=blocksize,
+                callback=_callback,
+            )
+            self._stream.start()
+            self._worker = threading.Thread(target=self._loop, daemon=True, name="JarvisAudioRecorder")
+            self._worker.start()
+            if self._on_log:
+                vad_label = "SileroVAD" if self._vad_kind == "silero_vad" else "AdaptiveVAD"
+                self._on_log(f"全双工实时语音已开启（ASR: {self.asr.name} · {vad_label} · 支持瞬时打断续说）。", "INFO")
+            return True
+        except Exception as exc:
+            self._running = False
+            self._listening = False
+            if self._on_log:
+                self._on_log(f"无法启动麦克风: {exc}", "ERROR")
+            return False
+
+    def stop(self) -> None:
+        self._listening = False
+        self._running = False
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+        while not self._frame_queue.empty():
+            try:
+                self._frame_queue.get_nowait()
+            except queue.Empty:
+                break
+        if self._on_level:
+            self._on_level(AudioFrameMetrics(rms=0.0, level=0.0, spectrum=[0.0] * 32))
+
+    def update_config(self, config: AudioConfig) -> None:
+        old_silence = self.config.vad_silence_ms
+        old_min_speech = self.config.vad_min_speech_ms
+        old_silero = getattr(self.config, "silero_vad_threshold", 0.52)
+        old_use = getattr(self.config, "use_silero_vad", True)
+        self.config = config
+        if (
+            old_silence != config.vad_silence_ms
+            or old_min_speech != config.vad_min_speech_ms
+            or old_silero != getattr(config, "silero_vad_threshold", 0.52)
+            or old_use != getattr(config, "use_silero_vad", True)
+        ):
+            self._vad = self._build_vad(config)
+        elif isinstance(self._vad, AdaptiveVAD):
+            self._vad.silence_frames = max(1, config.vad_silence_ms // max(10, config.block_ms))
+            self._vad.preroll_frames = max(0, config.vad_preroll_ms // max(10, config.block_ms))
+            self._vad.min_speech_frames = max(1, config.vad_min_speech_ms // max(10, config.block_ms))
+            self._vad.energy_multiplier = config.vad_energy_multiplier
+            self._vad.min_threshold = config.vad_min_threshold
+        preroll_len = max(1, config.vad_preroll_ms // max(10, config.block_ms))
+        self._barge_preroll = deque(self._barge_preroll, maxlen=preroll_len)
+
+    def _handle_speaking_frame(self, frame: np.ndarray) -> bool:
+        """Monitor mic during TTS playback. Returns True if frame triggered voice barge-in."""
+        if self.asr.supports_streaming_partial:
+            partial = self.asr.feed_partial(frame, self.config.sample_rate)
+            if partial and any(kw.lower() in partial.lower() for kw in self.config.interrupt_keywords):
+                self.asr.reset_stream()
+                self._barge_loud_frames = 0
+                self._barge_loud_buffer.clear()
+                self._barge_preroll.clear()
+                if self._on_barge_in:
+                    self._on_barge_in(f"voice_keyword:{partial}")
+                return False
+
+        if self._enable_energy_barge_in:
+            rms = float(np.sqrt(np.mean(frame * frame)))
+            # Adaptive mic-side floor (ignores huge digital playback_rms that previously blocked barge-in)
+            dynamic_thr = min(0.060, max(self.config.barge_in_threshold, self._speaking_mic_floor * 1.85 + 0.010))
+            if rms >= dynamic_thr:
+                self._barge_loud_frames += 1
+                self._barge_loud_buffer.append(frame.copy())
+                if self._barge_loud_frames >= self.config.barge_in_frames:
+                    carry = list(self._barge_preroll) + list(self._barge_loud_buffer)
+                    self._barge_loud_frames = 0
+                    self._barge_loud_buffer.clear()
+                    self._barge_preroll.clear()
+                    self._vad.seed_speech(carry)
+                    self._was_in_speech = True
+                    self._last_barge_in_ts = time.monotonic()
+                    if self._on_barge_in:
+                        self._on_barge_in("voice_barge_in")
+                    if self._on_status:
+                        self._on_status("⚡ 已打断，继续聆听...")
+                    return True
+                return False
+
+            # Update mic-side noise/echo floor slowly on non-barge frames
+            self._speaking_mic_floor = min(0.038, self._speaking_mic_floor * 0.88 + rms * 0.12)
+            if self._barge_loud_buffer:
+                for prev in self._barge_loud_buffer:
+                    self._barge_preroll.append(prev)
+                self._barge_loud_buffer.clear()
+            self._barge_loud_frames = 0
+
+        self._barge_preroll.append(frame.copy())
+        return False
+
+    def _finish_utterance(self, utterance: np.ndarray, *, from_ptt: bool = False) -> None:
+        if utterance.size == 0:
+            return
+        # Voiceprint enrollment workflow (captures 3 real sentences, skips LLM)
+        if not from_ptt and self._voiceprint is not None and self._voiceprint.is_enrolling:
+            min_samples = int(self.config.sample_rate * 0.7)
+            if utterance.size < min_samples:
+                if self._on_status:
+                    self._on_status("🎙️ 说话太短，请说一句完整的话录入声纹...")
+                return
+            count, target, done = self._voiceprint.add_enrollment_sample(utterance, self.config.sample_rate)
+            st = self._voiceprint.status()
+            if self._on_voiceprint_event:
+                self._on_voiceprint_event(st)
+            if done:
+                if self._on_status:
+                    self._on_status("✅ 声纹录入完成，已开启声纹锁定！")
+                if self._on_log:
+                    self._on_log("声纹录入完成（3/3），已自动启用声纹锁定。", "INFO")
+            else:
+                if self._on_status:
+                    self._on_status(f"🎙️ 声纹录入 ({count}/{target})... 请继续说一句话")
+            return
+
+        if self._on_status:
+            self._on_status(f"⚡ {self.asr.name} 极速识别中...")
+        t0 = time.perf_counter()
+        try:
+            text = self.asr.transcribe(utterance, self.config.sample_rate).strip()
+        except Exception as exc:
+            if self._on_log:
+                self._on_log(f"语音识别错误: {exc}", "WARN")
+            text = ""
+        asr_ms = round((time.perf_counter() - t0) * 1000.0)
+
+        if text and is_noise_hallucination(text, self._language):
+            if self._on_status:
+                self._on_status("待命聆听中...")
+            return
+
+        if not from_ptt:
+            now = time.monotonic()
+            if (
+                text
+                and self._last_speaking_end_ts > 0.0
+                and (now - self._last_speaking_end_ts) < 0.8
+                and (now - self._last_barge_in_ts) > 1.0
+            ):
+                stripped = text.strip("。！？，,.!? ")
+                if not stripped or (len(stripped) <= 1 and stripped in _ECHO_FILLERS):
+                    if self._on_status:
+                        self._on_status("待命聆听中...")
+                    return
+
+        if text and is_interrupt_only_command(text, self.config.interrupt_keywords):
+            if self._on_barge_in:
+                self._on_barge_in(f"voice_stop:{text}")
+            if self._on_status:
+                self._on_status("⏹ 已按你的要求停止播报")
+            return
+
+        # Speaker voiceprint lock verification (skipped when physically holding Spacebar PTT)
+        if (
+            not from_ptt
+            and text
+            and self._voiceprint is not None
+            and self.config.voiceprint_enabled
+            and self._voiceprint.is_enrolled
+        ):
+            passed, sim = self._voiceprint.verify(
+                utterance,
+                self.config.sample_rate,
+                threshold=self.config.voiceprint_threshold,
+            )
+            if not passed:
+                if self._on_status:
+                    self._on_status(f"🔒 非本人声纹已忽略 (相似度 {sim:.2f})")
+                if self._on_log:
+                    self._on_log(f"声纹锁定拦截了非本人语音（相似度 {sim:.2f}）: {text[:24]}", "INFO")
+                return
+
+        if self._on_status:
+            self._on_status(f"⚡ 识别完成 ({asr_ms}ms): {text[:24]}" if text else "待命聆听中...")
+        if text and self._on_transcript:
+            self._on_transcript(text)
+
+    def _process_frame_once(self, frame: np.ndarray) -> None:
+        if self._ptt_active:
+            metrics = self._analyzer.analyze(frame)
+            if self._on_level:
+                self._on_level(metrics)
+            max_frames = int(30000 / max(10, self.config.block_ms))
+            with self._ptt_lock:
+                if self._ptt_active and len(self._ptt_frames) < max_frames:
+                    self._ptt_frames.append(frame.copy())
+            return
+
+        speaking_now = bool(self._is_speaking_fn and self._is_speaking_fn())
+        if speaking_now:
+            if not self._was_speaking:
+                self._speaking_mic_floor = min(self._speaking_mic_floor, 0.015)
+            self._was_speaking = True
+            triggered = self._handle_speaking_frame(frame)
+            if not triggered:
+                return
+            # Interrupting frames were already seeded into VAD.
+            self._was_speaking = False
+            return
+
+        if self._was_speaking:
+            self._was_speaking = False
+            self._last_speaking_end_ts = time.monotonic()
+
+        if self._barge_loud_frames or self._barge_loud_buffer or self._barge_preroll:
+            self._barge_loud_frames = 0
+            self._barge_loud_buffer.clear()
+            self._barge_preroll.clear()
+
+        metrics = self._analyzer.analyze(frame)
+        if self._on_level:
+            self._on_level(metrics)
+
+        utterance = self._vad.process_frame(frame)
+        if self._vad.is_speaking and not self._was_in_speech:
+            self._was_in_speech = True
+            if self._on_status:
+                self._on_status("🎙️ 正在聆听你的说话...")
+
+        if utterance is not None and utterance.size > 0:
+            self._was_in_speech = False
+            self._finish_utterance(utterance, from_ptt=False)
+        elif not self._vad.is_speaking and self._was_in_speech:
+            self._was_in_speech = False
+
+    def _loop(self) -> None:
+        while self._running:
+            try:
+                frame = self._frame_queue.get(timeout=0.15)
+            except queue.Empty:
+                continue
+            self._process_frame_once(frame)
