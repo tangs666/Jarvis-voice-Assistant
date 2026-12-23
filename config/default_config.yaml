@@ -1,0 +1,113 @@
+# J.A.R.V.I.S. Mark LXXXV Default Configuration
+# Override settings via `data/config.yaml`, `.env`, or the in-app Settings dialog.
+
+persona: jarvis
+
+llm:
+  provider: auto
+  ollama_base_url: http://localhost:11434
+  base_url: ""
+  model: qwen2.5:7b
+  vision_model: gemma4:12b
+  api_key: ""
+  enable_pollinations_fallback: true
+  temperature: 0.7
+  top_p: 0.9
+  timeout_seconds: 90.0
+  max_tool_rounds: 5
+  auto_web_routing: true
+  context_messages: 18
+
+keenable:
+  api_key: ""
+  base_url: https://api.keenable.ai
+  default_mode: pro
+  default_max_results: 6
+  fetch_max_chars: 14000
+  timeout_seconds: 30.0
+  allow_keyless_fallback: true
+  app_title: Jarvis-Voice-Assistant
+  cache_ttl_seconds: 300
+  max_retries: 2
+
+audio:
+  sample_rate: 16000
+  channels: 1
+  block_ms: 30
+  vad_silence_ms: 850
+  vad_preroll_ms: 300
+  vad_min_speech_ms: 220
+  vad_energy_multiplier: 2.6
+  vad_min_threshold: 0.016
+  barge_in_threshold: 0.028
+  barge_in_frames: 4
+  use_silero_vad: true
+  silero_vad_threshold: 0.52
+  voiceprint_enabled: false
+  voiceprint_threshold: 0.52
+  voiceprint_profile_path: data/voiceprint.npy
+  continuous_listening: false
+  wake_words:
+    - 贾维斯
+    - jarvis
+    - 糖果
+  interrupt_keywords:
+    - 停一停
+    - 听一听
+    - 停一下
+    - 先停一下
+    - 停下来
+    - 停止
+    - 暂停
+    - 停
+    - 别说了
+    - 不要说了
+    - 别念了
+    - 闭嘴
+    - 安静
+    - 打住
+    - 算了
+    - 够了
+    - 我打断一下
+    - stop
+
+asr:
+  engine: auto
+  vosk_model_path: ""
+  whisper_model_size: base
+  language: zh
+
+tts:
+  engine: auto
+  muted: false
+  sherpa_speed: 1.08
+  voice: zh-CN-YunxiNeural
+  rate: "+6%"
+  pitch: "-2Hz"
+  volume: "+0%"
+  openai_base_url: ""
+  openai_api_key: ""
+  openai_model: tts-1
+  openai_voice: alloy
+
+ui:
+  start_mode: hud
+  always_on_top_orb: true
+  theme: stark_gold
+  boot_animation: true
+  global_hotkey: Ctrl+Shift+J
+  max_log_lines: 250
+  telemetry_interval_ms: 1200
+
+sentinel:
+  enabled: true
+  battery_alert_percent: 20
+  ram_alert_percent: 92
+  monitor_poll_seconds: 180
+  auto_extract_memory: true
+  sfx_enabled: true
+
+memory:
+  db_path: data/jarvis.db
+  max_history_per_session: 200
+  recall_fact_limit: 6

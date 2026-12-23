@@ -1,0 +1,292 @@
+"""Configuration hierarchy with deterministic YAML + .env + env loading."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from dotenv import dotenv_values
+from pydantic import BaseModel, Field
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "default_config.yaml"
+USER_CONFIG_PATH = PROJECT_ROOT / "data" / "config.yaml"
+ENV_FILE_PATH = PROJECT_ROOT / ".env"
+
+
+class LLMConfig(BaseModel):
+    provider: Literal["auto", "ollama", "openai_compatible", "pollinations"] = "auto"
+    ollama_base_url: str = "http://localhost:11434"
+    base_url: str = ""
+    model: str = "qwen2.5:7b"
+    vision_model: str = ""
+    api_key: str = ""
+    enable_pollinations_fallback: bool = True
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    top_p: float = Field(default=0.9, ge=0.0, le=1.0)
+    timeout_seconds: float = Field(default=90.0, gt=0.0)
+    max_tool_rounds: int = Field(default=5, ge=0, le=12)
+    auto_web_routing: bool = True
+    context_messages: int = Field(default=18, ge=2, le=100)
+
+    def effective_base_url(self) -> str:
+        url = self.base_url.strip() or self.ollama_base_url.strip()
+        return url.rstrip("/")
+
+
+class KeenableConfig(BaseModel):
+    api_key: str = ""
+    base_url: str = "https://api.keenable.ai"
+    default_mode: Literal["realtime", "pro"] = "pro"
+    default_max_results: int = Field(default=6, ge=1, le=50)
+    fetch_max_chars: int = Field(default=14000, ge=500, le=100000)
+    timeout_seconds: float = Field(default=30.0, gt=0.0)
+    allow_keyless_fallback: bool = True
+    app_title: str = "Jarvis-Voice-Assistant"
+    cache_ttl_seconds: int = Field(default=300, ge=0, le=3600)
+    max_retries: int = Field(default=2, ge=0, le=5)
+
+    def has_api_key(self) -> bool:
+        return bool(self.api_key.strip())
+
+
+class AudioConfig(BaseModel):
+    sample_rate: int = Field(default=16000, ge=8000, le=48000)
+    channels: int = Field(default=1, ge=1, le=2)
+    block_ms: int = Field(default=30, ge=10, le=100)
+    vad_silence_ms: int = Field(default=850, ge=150, le=3000)
+    vad_preroll_ms: int = Field(default=300, ge=0, le=1000)
+    vad_min_speech_ms: int = Field(default=220, ge=40, le=2000)
+    vad_energy_multiplier: float = Field(default=2.6, ge=1.2, le=10.0)
+    vad_min_threshold: float = Field(default=0.016, ge=0.001, le=0.2)
+    barge_in_threshold: float = Field(default=0.028, ge=0.005, le=0.5)
+    barge_in_frames: int = Field(default=4, ge=2, le=30)
+    use_silero_vad: bool = True
+    silero_vad_threshold: float = Field(default=0.52, ge=0.1, le=0.95)
+    voiceprint_enabled: bool = False
+    voiceprint_threshold: float = Field(default=0.52, ge=0.2, le=0.95)
+    voiceprint_model_path: str = ""
+    voiceprint_profile_path: str = "data/voiceprint.npy"
+    continuous_listening: bool = False
+    wake_words: list[str] = Field(default_factory=lambda: ["贾维斯", "jarvis", "糖果"])
+    interrupt_keywords: list[str] = Field(
+        default_factory=lambda: [
+            "停一停",
+            "听一听",
+            "停一下",
+            "先停一下",
+            "停下来",
+            "停止",
+            "暂停",
+            "停",
+            "别说了",
+            "不要说了",
+            "别念了",
+            "闭嘴",
+            "安静",
+            "打住",
+            "算了",
+            "够了",
+            "我打断一下",
+            "stop",
+        ]
+    )
+
+
+class ASRConfig(BaseModel):
+    engine: Literal["auto", "sense_voice", "faster_whisper", "vosk", "speech_recognition", "disabled"] = "auto"
+    vosk_model_path: str = ""
+    sense_voice_model_path: str = ""
+    whisper_model_size: str = "base"
+    language: str = "zh"
+
+
+class TTSConfig(BaseModel):
+    engine: Literal["auto", "sherpa_tts", "edge_tts", "openai_tts", "pyttsx3", "disabled"] = "auto"
+    muted: bool = False
+    sherpa_model_path: str = ""
+    sherpa_speed: float = Field(default=1.08, ge=0.5, le=2.0)
+    voice: str = "zh-CN-YunxiNeural"
+    rate: str = "+6%"
+    pitch: str = "-2Hz"
+    volume: str = "+0%"
+    openai_base_url: str = ""
+    openai_api_key: str = ""
+    openai_model: str = "tts-1"
+    openai_voice: str = "alloy"
+
+
+class UIConfig(BaseModel):
+    start_mode: Literal["hud", "orb", "helmet"] = "hud"
+    always_on_top_orb: bool = True
+    theme: Literal["stark_gold", "arc_cyan", "combat_red"] = "stark_gold"
+    boot_animation: bool = True
+    global_hotkey: str = "Ctrl+Shift+J"
+    max_log_lines: int = Field(default=250, ge=50, le=2000)
+    telemetry_interval_ms: int = Field(default=1200, ge=500, le=10000)
+
+
+class SentinelConfig(BaseModel):
+    enabled: bool = True
+    battery_alert_percent: int = Field(default=20, ge=5, le=80)
+    ram_alert_percent: int = Field(default=92, ge=60, le=99)
+    monitor_poll_seconds: int = Field(default=180, ge=30, le=3600)
+    auto_extract_memory: bool = True
+    sfx_enabled: bool = True
+
+
+class MemoryConfig(BaseModel):
+    db_path: str = "data/jarvis.db"
+    max_history_per_session: int = Field(default=200, ge=10, le=1000)
+    recall_fact_limit: int = Field(default=6, ge=0, le=20)
+
+    def resolved_db_path(self, base_dir: Path | None = None) -> Path:
+        p = Path(self.db_path)
+        if p.is_absolute():
+            return p
+        return (base_dir or PROJECT_ROOT) / p
+
+
+class AppConfig(BaseModel):
+    persona: str = "jarvis"
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    keenable: KeenableConfig = Field(default_factory=KeenableConfig)
+    audio: AudioConfig = Field(default_factory=AudioConfig)
+    asr: ASRConfig = Field(default_factory=ASRConfig)
+    tts: TTSConfig = Field(default_factory=TTSConfig)
+    ui: UIConfig = Field(default_factory=UIConfig)
+    sentinel: SentinelConfig = Field(default_factory=SentinelConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
+
+    def masked_dump(self) -> dict[str, Any]:
+        """Return config dict with secrets masked for safe logging/UI display."""
+        data = self.model_dump()
+        data["llm"]["api_key"] = mask_secret(data["llm"]["api_key"])
+        data["keenable"]["api_key"] = mask_secret(data["keenable"]["api_key"])
+        data["tts"]["openai_api_key"] = mask_secret(data["tts"]["openai_api_key"])
+        return data
+
+
+def mask_secret(value: str) -> str:
+    if not value:
+        return ""
+    v = value.strip()
+    if len(v) <= 8:
+        return "*" * len(v)
+    return f"{v[:5]}...{v[-4:]}"
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    result = dict(base)
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(result.get(k), dict):
+            result[k] = _deep_merge(result[k], v)
+        else:
+            result[k] = v
+    return result
+
+
+def _load_yaml_file(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _apply_env_overrides(data: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+    merged = _deep_merge({}, data)
+
+    def _set(section: str | None, key: str, value: str) -> None:
+        if section is None:
+            merged[key] = value
+        else:
+            merged.setdefault(section, {})
+            if isinstance(merged[section], dict):
+                merged[section][key] = value
+
+    env_map: list[tuple[str, str | None, str]] = [
+        ("KEENABLE_API_KEY", "keenable", "api_key"),
+        ("KEENABLE_BASE_URL", "keenable", "base_url"),
+        ("KEENABLE_MODE", "keenable", "default_mode"),
+        ("LLM_PROVIDER", "llm", "provider"),
+        ("LLM_BASE_URL", "llm", "base_url"),
+        ("OLLAMA_BASE_URL", "llm", "ollama_base_url"),
+        ("LLM_MODEL", "llm", "model"),
+        ("LLM_VISION_MODEL", "llm", "vision_model"),
+        ("LLM_API_KEY", "llm", "api_key"),
+        ("JARVIS_VOICE", "tts", "voice"),
+        ("JARVIS_ASR_ENGINE", "asr", "engine"),
+        ("VOSK_MODEL_PATH", "asr", "vosk_model_path"),
+        ("JARVIS_PERSONA", None, "persona"),
+        ("JARVIS_THEME", "ui", "theme"),
+    ]
+    for env_key, section, field in env_map:
+        val = env.get(env_key)
+        if val is not None and val.strip() != "":
+            _set(section, field, val.strip())
+    return merged
+
+
+def load_config(
+    default_path: Path | None = None,
+    user_path: Path | None = None,
+    env_path: Path | None = None,
+    environ: dict[str, str] | None = None,
+) -> AppConfig:
+    """Load configuration: default YAML -> user YAML -> .env -> process env."""
+    d_path = default_path or DEFAULT_CONFIG_PATH
+    u_path = user_path or USER_CONFIG_PATH
+    e_path = env_path or ENV_FILE_PATH
+
+    merged = _load_yaml_file(d_path)
+    user_data = _load_yaml_file(u_path)
+    if user_data:
+        merged = _deep_merge(merged, user_data)
+
+    env_values: dict[str, str] = {}
+    if e_path.is_file():
+        for k, v in dotenv_values(e_path).items():
+            if v is not None:
+                env_values[k] = v
+
+    source_env = environ if environ is not None else dict(os.environ)
+    for k, v in source_env.items():
+        if v is not None:
+            env_values[k] = v
+
+    merged = _apply_env_overrides(merged, env_values)
+    return AppConfig.model_validate(merged)
+
+
+def save_user_config(config: AppConfig, path: Path | None = None) -> Path:
+    """Atomically write user configuration YAML."""
+    target = path or USER_CONFIG_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = yaml.safe_dump(
+        config.model_dump(mode="json"),
+        allow_unicode=True,
+        sort_keys=False,
+    )
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".jarvis_cfg_",
+        suffix=".yaml",
+        dir=str(target.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return target
