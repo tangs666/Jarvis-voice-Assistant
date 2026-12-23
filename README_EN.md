@@ -1,0 +1,181 @@
+<div align="center">
+
+<img src="./docs/assets/hero_banner.png" alt="J.A.R.V.I.S. Mark XCIX Hero Banner" width="100%" />
+
+# ◈ J.A.R.V.I.S. Mark XCIX
+
+**Next-Gen Local Full-Duplex AI Voice Cockpit · WebGL2 Volumetric Plasma Core · 22 kHz Local Neural TTS · Voiceprint Lock · Keenable AI Browser Pro**
+
+[简体中文](./README.md) | **English** | [CHANGELOG](./CHANGELOG.md)
+
+[![Version](https://img.shields.io/badge/Version-v5.6.0_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
+[![Python](https://img.shields.io/badge/Python-3.11+-00e5ff?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![UI](https://img.shields.io/badge/UI-WebGL2_GLSL_+_PyQt6-9370ff?style=for-the-badge)](#visual-showcase)
+[![ASR](https://img.shields.io/badge/ASR-SenseVoiceSmall_INT8-00ff9d?style=for-the-badge)](#benchmarks)
+[![TTS](https://img.shields.io/badge/TTS-Matcha_Vocos_22kHz-ff9f43?style=for-the-badge)](#benchmarks)
+[![VAD](https://img.shields.io/badge/VAD-Silero_+_WeSpeaker-38bdf8?style=for-the-badge)](#highlights)
+[![Search](https://img.shields.io/badge/AI_Browser-Keenable_Pro-10b981?style=for-the-badge)](https://keenable.ai)
+[![Tests](https://img.shields.io/badge/Tests-61_Passed-22c55e?style=for-the-badge)](#project-structure)
+[![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](./LICENSE)
+
+</div>
+
+---
+
+## Visual Showcase
+
+<p align="center">
+  <img src="./docs/assets/hud_tactical.png" alt="J.A.R.V.I.S. Mark XCIX Tactical Cockpit" width="96%" />
+</p>
+
+| Tactical Cockpit (Default WebGL2 Engine) | Fallback Desktop HUD (`--qt` PyQt6 Engine) |
+| :---: | :---: |
+| Volumetric glass-plasma orb · 3,200 neural particles · ACES filmic tone-mapping · Live latency badges | Frameless Stark HUD · 3D HoloCore · Floating Orb (`--orb`) · Helmet Overlay (`--helmet`) |
+
+> Switch smoothly between **Tactical**, **Cinema**, and **Brain (Force-Directed Memory Graph)** views with 4 built-in themes: **Stark Gold**, **BaiLongma Iridescent**, **Arc Cyan**, and **Combat Red**.
+
+---
+
+## Highlights
+
+| Subsystem | Capabilities |
+|---|---|
+| 🎙️ **Full-Duplex Voice + Physical Spacebar PTT** | Short-tap `Space` (< 180 ms) for **instant barge-in**; hold `Space` (≥ 180 ms) for **Push-to-Talk** (bypass VAD pauses, release for zero-wait transcription & submit, IME-safe, immune to background noise). |
+| ⚡ **22 kHz Studio Local Neural TTS** | Offline `matcha-icefall-zh-baker` + `vocos-22khz-univ.onnx` with persistent low-latency 24 kHz output stream (**`56–165 ms`** per sentence on CPU). Streaming code/JSON suppression + tech-term transliteration prevent garbled speech. Switchable to `edge_tts` in Settings. |
+| 🛡️ **Silero Neural VAD + Voiceprint Lock** | **Silero VAD** (0.61 MB) filters fan/keyboard/TV noise with natural `850 ms` pause tolerance. **WeSpeaker ResNet34** (25.3 MB) enrolls your voice in 3 utterances and ignores bystander speech. |
+| 🌐 **Keenable AI Browser Pro (Full OpenAPI v0.1.88)** | Pro real-time web search + automatic deep-read of top 2 URLs, Time Machine snapshots (`/timemachine`), Monitors v2 CRUD, multi-hop Markdown/HTML dossiers, and context-aware year-anchored follow-up queries. |
+| 🧠 **Smart Hybrid LLM Router** | Priority failover: **Any OpenAI-compatible Cloud API** (Google Gemini, Zhipu GLM-4-Flash, SiliconFlow, OpenRouter `:free`, Groq, DeepSeek, OpenAI) → **Local Ollama RTX GPU** (auto-launched) → free fallback. |
+| 👁️ **Vision · Docs · Memory Cortex** | Screen vision `/vision`, drag-and-drop PDF/Word/code reader `/doc`, SQLite WAL + FTS5 long-term memory with interactive force-directed graph, `ActionGuard` confirmation cards, and `Ctrl+Shift+J` global hotkey. |
+
+---
+
+## Benchmarks
+
+> Test rig: Windows 11 · NVIDIA GeForce RTX 5060 Laptop GPU · Local `qwen2.5:7b` · 4-thread CPU speech stack
+
+| Metric | Before | **Mark XCIX v5.6 Measured** | Gain |
+|---|---|---|---|
+| Mandarin/Mixed ASR (`SenseVoiceSmall INT8`) | Cloud / slow | **`70 – 157 ms`** | 100% local & offline |
+| Warm First-Token Latency (`qwen2.5:7b`) | ~3.5 s+ | **`250.0 ms`** | Smart tool gating |
+| Warm Full Casual Reply | ~5.8 s+ | **`469.0 ms`** | **12×+** faster |
+| TTS Synthesis (`Matcha-Vocos 22kHz`) | `2,204 – 3,025 ms` (Cloud) | **`56.7 – 165.6 ms`** | **18× – 39×** faster |
+| Voiceprint Extraction (`WeSpeaker 256-d`) | — | **`53.5 – 62.7 ms`** | Real-time lock |
+| Automated Test Suite | 0 | **`61 passed in 9.67s`** | Full green |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U["User (Mic / Spacebar / Text / Drop File)"] --> REC["AudioRecorder\nSilero VAD + Space PTT + Echo Guard"]
+    REC --> VP["WeSpeaker ResNet34\nVoiceprint Lock"]
+    VP --> ASR["SenseVoiceSmall INT8\nASR + Homophone & Noise Filter"]
+    ASR --> ORCH["JarvisOrchestrator\nStateMachine · CancelToken · Smart Tool Gate"]
+    ORCH --> MEM["SQLite WAL + FTS5\nMemory Cortex"]
+    ORCH --> LLM["SmartLLMRouter\nGemini / DeepSeek / OpenAI ⇄ Ollama RTX"]
+    ORCH --> WEB["Keenable AI Browser Pro\nSearch / Fetch / TimeMachine / Monitors v2"]
+    ORCH --> CHK["SentenceChunker\nCode/JSON Swallower + Fast First Chunk"]
+    CHK --> TTS["Matcha-Baker + Vocos 22kHz\n(Optional Edge TTS)"]
+    TTS --> PLY["AudioPlayer\nPersistent 24kHz Low-Latency Stream"]
+    ORCH --> UI["WebGL2 GLSL HUD + Brain UI\n(Fallback PyQt6 / Orb / Helmet)"]
+```
+
+---
+
+## Version Evolution
+
+Every milestone is permanently preserved via Git tags and `legacy/` + `v2/` archives (nothing deleted):
+
+| Version | Codename | Highlights | Archive / Tag |
+|---|---|---|---|
+| **v5.6.0** | **Mark XCIX** | No-store WebView2 middleware, IME-safe Spacebar PTT, one-click launcher, bilingual flagship docs & visuals | `v5.6.0` |
+| v5.5.0 | Mark XCIX | Physical Spacebar dual-action (short-tap interrupt / long-press PTT) + `/api/ptt/*` | `v5.5.0` |
+| v5.4.0 | Mark XCIX | Silero VAD, WeSpeaker Voiceprint Lock, TTS/ASR anti-garble overhaul, Keenable Pro search fix | `v5.4.0` |
+| v5.3.0 | Mark XCIX | 22 kHz Matcha-Baker + Vocos TTS, persistent 24 kHz low-latency AudioPlayer, 90 ms adaptive barge-in | `v5.3.0` |
+| v5.2.0 | Mark XCIX | Local neural TTS, regex hotwords, post-TTS echo guard, WebGL2 ACES filmic shader fix | `v5.2.0` |
+| v5.1.0 | Mark XCIX | Full-duplex barge-in carry-over, smart tool gating (`250 ms` TTFT), mute toggle, 894 MB cleanup | `v5.1.0` |
+| v5.0.0 | Mark XCIX | WebGL2 volumetric plasma orb + 3,200 particles + Brain UI + SenseVoiceSmall | `v5.0.0` |
+| v4.0.0 | Mark LXXXV | PyQt6 Stark HUD, full Keenable v0.1.88, vision/doc tools, Sentinel, ActionGuard | `v4.0.0` |
+| v3.0.0 | Foundation | Clean async architecture (`src/jarvis/`), SQLite FTS5, EventBus, secret scanner | `v3.0.0` |
+| v2.0.0 | Cyan HUD | Original Cyan HUD terminal prototype | [`v2/`](./v2/) · `v2.0.0` |
+| v1.0.0 | Prototype | Original single-file PyQt5 voice assistant | [`legacy/`](./legacy/) · `v1.0.0` |
+
+See [`CHANGELOG.md`](./CHANGELOG.md) for full bilingual release notes.
+
+---
+
+## Quick Start
+
+```powershell
+git clone https://github.com/tangs666/Jarvis-voice-Assistant.git
+cd Jarvis-voice-Assistant
+python -m venv .venv
+.\.venv\Scripts\pip.exe install -e ".[voice,vision]"
+Copy-Item .env.example .env
+
+# Launch default WebGL2 cockpit (or double-click 启动贾维斯.bat on Windows)
+.\.venv\Scripts\python.exe jarvis_gui.py
+
+# Alternative UI modes
+.\.venv\Scripts\python.exe jarvis_gui.py --qt
+.\.venv\Scripts\python.exe jarvis_gui.py --orb
+.\.venv\Scripts\python.exe jarvis_gui.py --helmet
+```
+
+### Connecting Google Gemini or Any OpenAI-Compatible API
+
+Open **Settings (`设置`)** → fill in the fields → click **Save & Hot Reload**:
+
+| Provider | Mode | Base URL | Example Model |
+|---|---|---|---|
+| **Google Gemini** | `auto` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-flash` |
+| **Zhipu Free Tier** | `auto` | `https://open.bigmodel.cn/api/paas/v4` | `glm-4-flash` |
+| **SiliconFlow Free** | `auto` | `https://api.siliconflow.cn/v1` | `Qwen/Qwen2.5-7B-Instruct` |
+| **Groq / OpenRouter / DeepSeek / OpenAI** | `auto` | Select from the built-in Preset dropdown | Auto-filled |
+| **Local Ollama (Free)** | `ollama` | `http://localhost:11434` | `qwen2.5:7b` |
+
+> 🔒 Real API keys live strictly in local `.env` and `data/config.yaml` (both gitignored). `scripts/check_secrets.py` + pre-commit hook guard against accidental commits.
+
+---
+
+## Controls & Slash Commands
+
+| Control / Command | Action |
+|---|---|
+| Short-tap `Space` (< 180 ms) | Instant barge-in / stop playback & generation |
+| Hold `Space` (≥ 180 ms) | Push-to-Talk (release to transcribe & send instantly) |
+| `Ctrl + Shift + J` | Global summon / toggle Floating Orb |
+| `🔓 声纹` / `🔒 声纹锁` | 3-sentence voiceprint enrollment / lock toggle |
+| `🔊 播报` / `🔇 已静音` | Instant TTS mute toggle |
+| `/search` · `/pro` · `/fetch` | Keenable realtime / Pro search / page extraction |
+| `/research` · `/dossier` | Deep research / export Markdown+HTML dossier |
+| `/timemachine <YYYY-MM-DD> <target>` | Historical web snapshot query |
+| `/monitors` · `/briefing` · `/gpu` | Monitors v2 / Morning Briefing / Hardware Diagnostics |
+| `/vision` · `/doc <path>` · `/help` | Screen vision / local docs / full command list |
+
+---
+
+## Project Structure
+
+```text
+Jarvis-voice-Assistant/
+├── src/jarvis/         # Modular async runtime (audio, core, llm, web, tools, memory, vision, os_control, web_ui, ui)
+├── config/             # Default YAML config
+├── docs/assets/        # Showcase banner & screenshots
+├── scripts/            # Secret scanner & pre-commit guard
+├── tests/              # 61 automated unit & integration tests
+├── legacy/             # Preserved v1.0 & v2.0 prototypes
+├── v2/                 # Preserved original v2.0 HUD prototype
+├── CHANGELOG.md        # Complete bilingual version history
+├── README.md           # Chinese documentation
+└── 启动贾维斯.bat       # One-click Windows launcher
+```
+
+---
+
+<div align="center">
+
+**License**: [GPL-3.0](./LICENSE) · Crafted with precision for next-generation local voice AI.
+
+</div>
