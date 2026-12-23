@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="stark_gold">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>J.A.R.V.I.S. Mark XCIX // Volumetric HUD & Brain UI</title>
+  <link rel="stylesheet" href="/static/style.css?v=56" />
+</head>
+<body data-mode="tactical">
+  <canvas id="gl-canvas"></canvas>
+  <canvas id="hud-canvas"></canvas>
+
+  <!-- Floating Top Glass Pill Bar -->
+  <header class="topbar glass">
+    <span class="brand">◈ J.A.R.V.I.S. XCIX</span>
+    <span id="state-pill" class="pill">STANDBY</span>
+    <span id="route-pill" class="pill">ROUTE: auto</span>
+    <span id="keenable-pill" class="pill ok">KEENABLE: ...</span>
+    <span id="asr-pill" class="pill">ASR: ...</span>
+    <div class="spacer"></div>
+    <div class="mode-tabs">
+      <button class="mode-tab active" data-mode="tactical">战术</button>
+      <button class="mode-tab" data-mode="cinema">沉浸</button>
+      <button class="mode-tab" data-mode="brain">大脑</button>
+    </div>
+    <button id="drawer-btn" class="btn">🌐 AI浏览器</button>
+    <button id="settings-btn" class="btn primary">设置</button>
+  </header>
+
+  <!-- Left Minimal Glass Telemetry Rail -->
+  <aside class="left-rail glass">
+    <div class="sec-title">LIVE TELEMETRY</div>
+    <div class="gauges">
+      <div class="gauge">
+        <svg viewBox="0 0 64 64"><circle class="track" cx="32" cy="32" r="25"/><circle id="g-cpu" class="arc" stroke="#00e5ff" cx="32" cy="32" r="25" stroke-dasharray="157" stroke-dashoffset="157"/></svg>
+        <div id="v-cpu" class="gauge-val">0%</div>
+        <div class="gauge-lbl">CPU</div>
+      </div>
+      <div class="gauge">
+        <svg viewBox="0 0 64 64"><circle class="track" cx="32" cy="32" r="25"/><circle id="g-ram" class="arc" stroke="#f5b041" cx="32" cy="32" r="25" stroke-dasharray="157" stroke-dashoffset="157"/></svg>
+        <div id="v-ram" class="gauge-val">0%</div>
+        <div id="v-ram-sub" class="gauge-lbl">RAM</div>
+      </div>
+      <div class="gauge">
+        <svg viewBox="0 0 64 64"><circle class="track" cx="32" cy="32" r="25"/><circle id="g-gpu" class="arc" stroke="#00ff9d" cx="32" cy="32" r="25" stroke-dasharray="157" stroke-dashoffset="157"/></svg>
+        <div id="v-gpu" class="gauge-val">0%</div>
+        <div id="v-gpu-sub" class="gauge-lbl">GPU</div>
+      </div>
+    </div>
+
+    <div class="k-card">
+      <div class="sec-title">KEENABLE AI BROWSER</div>
+      <div id="k-bal" class="k-bal">$--.-- USD</div>
+      <div id="k-meta" class="k-meta">组织: 检测中...</div>
+    </div>
+
+    <div class="sec-title">STARK PROTOCOLS</div>
+    <div class="proto-grid">
+      <button class="btn" data-proto="/briefing">☀ 早间简报</button>
+      <button class="btn" id="proto-vision">👁 屏幕视觉</button>
+      <button class="btn" data-proto="/gpu">⚡ 系统体检</button>
+      <button class="btn" id="proto-dossier">📑 情报档案</button>
+    </div>
+
+    <div class="sec-title">ACTIVE PERSONA</div>
+    <select id="persona-sel" class="d-input"></select>
+
+    <div class="sec-title">COGNITIVE STREAM <span id="hb-count" style="float:right;color:var(--ok)">♥ 0</span></div>
+    <div id="thought-log" class="thought-log"></div>
+  </aside>
+
+  <!-- Center Live Status & Cinema Subtitle -->
+  <div class="center-caption">
+    <div id="center-state" class="state-tag">STANDBY</div>
+    <div id="subtitle" class="subtitle">短按空格打断 · 长按空格直接说话 · 或点击「实时语音」对话</div>
+  </div>
+
+  <!-- Right Frosted Glass Chat Stream -->
+  <section class="right-chat glass">
+    <div class="sec-title">TACTICAL DIALOGUE // DRAG &amp; DROP FILES</div>
+    <div id="chat-scroll" class="chat-scroll"></div>
+  </section>
+
+  <!-- BaiLongma Brain UI Full View -->
+  <section class="brain-view">
+    <div class="brain-panel glass">
+      <div class="sec-title">MEMORY CORTEX // FORCE-DIRECTED GRAPH（拖拽节点 · 点击查看）</div>
+      <canvas id="brain-canvas"></canvas>
+      <div id="mem-detail" class="k-meta">点击任意记忆节点查看详情。</div>
+    </div>
+    <div class="brain-panel glass">
+      <div class="sec-title">LIVE THOUGHT &amp; TOOL TIMELINE</div>
+      <div id="brain-timeline" class="thought-log"></div>
+      <div class="d-input-row">
+        <input id="mem-new" class="d-input" placeholder="手动写入一条长期记忆..." />
+        <button id="mem-add-btn" class="btn primary">记住</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Bottom Floating Voice-First Capsule Dock -->
+  <footer class="dock glass">
+    <button id="mic-btn" class="btn">🎤 实时语音</button>
+    <button id="tts-btn" class="btn" title="开启/关闭语音播报">🔊 播报</button>
+    <button id="vp-btn" class="btn" title="点击录入/开关本人声纹锁定">🔓 声纹</button>
+    <div class="mic-meter"><div id="mic-fill" class="mic-fill"></div></div>
+    <button id="vision-btn" class="btn" title="屏幕视觉">👁</button>
+    <button id="upload-btn" class="btn" title="挂载文档">📎</button>
+    <input id="file-input" type="file" hidden />
+    <button id="stop-btn" class="btn danger" title="短按空格瞬时打断 · 长按空格按住说话">⏹</button>
+    <input id="chat-input" placeholder="直接说话或输入指令、粘贴 URL、/briefing /dossier /search /help ..." />
+    <button id="send-btn" class="btn primary">发送</button>
+  </footer>
+
+  <!-- Slide-Over Keenable AI Browser Workbench Drawer -->
+  <aside id="drawer" class="drawer glass">
+    <div style="display:flex;align-items:center;justify-content:space-between;">
+      <div class="sec-title">KEENABLE AI BROWSER WORKBENCH</div>
+      <button id="drawer-close" class="btn" style="padding:3px 9px;">✕</button>
+    </div>
+    <div class="drawer-tabs">
+      <button class="mode-tab active" data-dtab="search">搜索/精读</button>
+      <button class="mode-tab" data-dtab="monitors">哨兵监控</button>
+      <button class="mode-tab" data-dtab="tm">时光机</button>
+    </div>
+
+    <div id="dtab-search" style="display:flex;flex-direction:column;gap:8px;flex:1;overflow:hidden;">
+      <div class="d-input-row">
+        <input id="k-search-q" class="d-input" placeholder="搜索全网或输入 URL 精读..." />
+        <select id="k-search-mode" class="d-input" style="max-width:74px;">
+          <option value="pro">Pro</option>
+          <option value="realtime">Fast</option>
+        </select>
+        <button id="k-search-go" class="btn primary">查</button>
+      </div>
+      <div id="k-results" class="d-list"></div>
+      <div id="k-reader" class="d-reader">点击搜索结果即可精读 Keenable 提取的干净 Markdown 正文...</div>
+    </div>
+
+    <div id="dtab-monitors" style="display:none;flex-direction:column;gap:8px;flex:1;overflow:hidden;">
+      <div class="d-input-row">
+        <input id="m-query" class="d-input" placeholder="输入持续监控主题..." />
+        <select id="m-interval" class="d-input" style="max-width:74px;">
+          <option value="10m">10m</option>
+          <option value="1h" selected>1h</option>
+          <option value="6h">6h</option>
+          <option value="1d">1d</option>
+        </select>
+        <button id="m-add" class="btn primary">新建</button>
+      </div>
+      <div id="m-list" class="d-list"></div>
+      <button id="m-refresh" class="btn">刷新 Monitors v2</button>
+    </div>
+
+    <div id="dtab-tm" style="display:none;flex-direction:column;gap:8px;flex:1;overflow:hidden;">
+      <input id="tm-target" class="d-input" placeholder="URL 或关键词（如 https://openai.com）" />
+      <div class="d-input-row">
+        <input id="tm-date" class="d-input" value="2025-01-01" />
+        <button id="tm-go" class="btn primary">回溯快照</button>
+      </div>
+      <div id="tm-view" class="d-reader">Time Machine 历史快照内容将显示在这里...</div>
+    </div>
+  </aside>
+
+  <!-- Settings Glass Modal -->
+  <div id="settings-modal" class="modal-backdrop">
+    <div class="modal glass">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div class="sec-title">SYSTEM CONSOLE // MARK XCIX SETTINGS</div>
+        <button id="settings-close" class="btn">✕</button>
+      </div>
+      <div class="form-grid">
+        <label>视觉主题</label>
+        <select id="s-theme">
+          <option value="stark_gold">斯塔克金青 (Mark LXXXV)</option>
+          <option value="bailongma">白龙马幻彩 (Iridescent)</option>
+          <option value="arc_cyan">电弧青蓝 (Arc Reactor)</option>
+          <option value="combat_red">战备绯红 (Hulkbuster)</option>
+        </select>
+        <label>一键 LLM 预设</label>
+        <select id="s-preset"></select>
+        <label>路由模式</label>
+        <select id="s-provider">
+          <option value="auto">auto（云端 → 本地Ollama → 免费）</option>
+          <option value="ollama">ollama（本地 RTX 5060）</option>
+          <option value="openai_compatible">openai_compatible（云端API）</option>
+        </select>
+        <label>模型名称</label>
+        <input id="s-model" />
+        <label>API Base URL</label>
+        <input id="s-base" placeholder="Ollama 留空或填 http://localhost:11434" />
+        <label>LLM API Key</label>
+        <input id="s-llm-key" type="password" placeholder="本地 Ollama 留空" />
+        <label>Keenable Key</label>
+        <input id="s-k-key" type="password" placeholder="keen_..." />
+        <label>TTS 语音引擎</label>
+        <select id="s-tts-engine">
+          <option value="auto">auto（Sherpa 本地极速语音优先）</option>
+          <option value="sherpa_tts">sherpa_tts（本地离线神经音色）</option>
+          <option value="edge_tts">edge_tts（微软云端神经音色）</option>
+        </select>
+        <label>TTS 音色</label>
+        <select id="s-voice">
+          <option value="zh-CN-YunxiNeural">云希（男声 · 贾维斯推荐）</option>
+          <option value="zh-CN-XiaoxiaoNeural">晓晓（女声 · 糖果推荐）</option>
+          <option value="zh-CN-YunyangNeural">云扬（新闻男声）</option>
+          <option value="zh-CN-XiaoyiNeural">晓伊（知性女声）</option>
+          <option value="en-US-GuyNeural">Guy (English Male)</option>
+        </select>
+        <label>打断灵敏度（越低越灵敏）</label>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <input id="s-barge" type="range" min="0.010" max="0.080" step="0.002" value="0.028" style="flex:1;padding:0;" />
+          <span id="s-barge-val" class="k-meta" style="min-width:44px;text-align:right;font-family:Consolas,monospace;">0.028</span>
+        </div>
+        <label>断句等待（防截断）</label>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <input id="s-vad-sil" type="range" min="400" max="1500" step="50" value="850" style="flex:1;padding:0;" />
+          <span id="s-vad-sil-val" class="k-meta" style="min-width:52px;text-align:right;font-family:Consolas,monospace;">850ms</span>
+        </div>
+        <label>声纹锁定阈值</label>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <input id="s-vp-thr" type="range" min="0.30" max="0.80" step="0.02" value="0.52" style="flex:1;padding:0;" />
+          <span id="s-vp-thr-val" class="k-meta" style="min-width:44px;text-align:right;font-family:Consolas,monospace;">0.52</span>
+          <button id="s-vp-enroll" type="button" class="btn" style="padding:4px 10px;">录入</button>
+          <button id="s-vp-clear" type="button" class="btn danger" style="padding:4px 10px;">清除</button>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button id="s-test-k" class="btn">测试 Keenable 余额</button>
+        <span id="s-test-msg" class="k-meta"></span>
+        <div class="spacer"></div>
+        <button id="s-save" class="btn primary">保存并热重载</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="drop-overlay" class="drop-overlay">松开以挂载文档至 J.A.R.V.I.S. 大脑（PDF / Word / 代码 / 图片）</div>
+
+  <script src="/static/orb_webgl.js?v=56"></script>
+  <script src="/static/brain_graph.js?v=56"></script>
+  <script src="/static/app.js?v=56"></script>
+</body>
+</html>
