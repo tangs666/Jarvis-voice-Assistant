@@ -88,3 +88,30 @@ def test_case5_rendered_page_passes_all_three_conditions(tmp_path: Path) -> None
     assert checks["url_ok"] is True
     assert checks["title_ok"] is True
     assert checks["content_ok"] is True
+
+
+def test_case6_short_video_scene_classification_and_guard() -> None:
+    from jarvis.gui_agent.executor.video_adapter import VideoAdapter, classify_video_scene
+
+    assert classify_video_scene("Rick Astley_哔哩哔哩", "msedge.exe", url="https://www.bilibili.com/video/BV1GJ411x7h7")[0] == "single_video_page"
+    assert classify_video_scene("vivo手机 - 抖音搜索", "msedge.exe", url="https://www.douyin.com/search/vivo")[0] == "unknown"
+    assert classify_video_scene("抖音", "douyin.exe")[0] == "short_video_feed"
+    assert classify_video_scene("推荐 - 抖音", "msedge.exe", url="https://www.douyin.com/video/7400001")[0] == "short_video_feed"
+    assert classify_video_scene("Shorts - YouTube", "chrome.exe", url="https://www.youtube.com/shorts/abc123")[0] == "short_video_feed"
+
+    desktop = MagicMock()
+    sensor = MagicMock()
+    sensor.check_sensitive_block.return_value = (False, "")
+    sensor.get_active_window_meta.return_value = WindowMeta(
+        hwnd=999,
+        title="【官方 MV】Rick Astley_哔哩哔哩_bilibili",
+        process="msedge.exe",
+        rect=(0, 0, 1280, 720),
+    )
+    adapter = VideoAdapter(desktop, MagicMock(), MagicMock(), sensor)
+    with patch("jarvis.gui_agent.executor.video_adapter.read_browser_address_url", return_value="https://www.bilibili.com/video/BV1GJ411x7h7"):
+        res = asyncio.run(adapter.swipe("down", 2))
+    assert not res.ok
+    assert res.error == "当前不确定是不是短视频流"
+    desktop.send_hotkey.assert_not_called()
+

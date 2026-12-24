@@ -6,13 +6,83 @@ import asyncio
 import time
 from typing import Any
 
+from urllib.parse import urlparse
+
 from jarvis.core.cancellation import CancellationToken
 from jarvis.gui_agent.executor._wait import cancellable_sleep
 from jarvis.gui_agent.executor.browser_adapter import BrowserAdapter
 from jarvis.gui_agent.models import StepExecutionResult
-from jarvis.gui_agent.sensing.screen_sensor import ScreenSensor, compute_region_pixel_diff
+from jarvis.gui_agent.sensing.screen_sensor import (
+    ScreenSensor,
+    compute_region_pixel_diff,
+    read_browser_address_url,
+)
 from jarvis.os_control.desktop import DesktopController
 from jarvis.os_control.windows import AppLauncher
+
+_BROWSER_PROCS = ("msedge.exe", "chrome.exe", "firefox.exe", "msedge", "chrome", "firefox")
+_SINGLE_VIDEO_HOSTS = ("v.qq.com", "iqiyi.com", "youku.com", "acfun.cn", "mgtv.com")
+
+
+def classify_video_scene(
+    title: str,
+    process: str,
+    *,
+    url: str = "",
+    controls: list[Any] | None = None,
+) -> tuple[str, str]:
+    """Classify whether the current window is a vertical short-video feed.
+
+    Returns (scene, reason) where scene is:
+      - "short_video_feed": safe to swipe with Up/Down keys
+      - "single_video_page": single/long-form video player (Down key adjusts volume!)
+      - "unknown": uncertain (refuse to swipe!)
+    """
+    t = (title or "").strip().lower()
+    p = (process or "").strip().lower()
+    u = (url or "").strip().lower()
+    parsed = urlparse(u) if u.startswith(("http://", "https://")) else None
+    host = parsed.netloc.removeprefix("www.") if parsed else ""
+    path = parsed.path if parsed else ""
+
+    # Block login / captcha / settings pages immediately
+    if any(k in t for k in ("登录", "验证码", "安全验证", "captcha", "设置")):
+        return "unknown", "当前为登录/验证/设置页面"
+
+    # 1. Explicitly reject single long-video pages (Bilibili video, YouTube watch, Tencent/iQIYI/Youku)
+    if "bilibili.com/video/" in u or "b23.tv/" in u or "youtube.com/watch" in u:
+        return "single_video_page", "单视频播放页（方向下键会调音量而非切视频）"
+    if any(h in host or h in u for h in _SINGLE_VIDEO_HOSTS):
+        return "single_video_page", "长视频播放站点"
+    if any(k in t for k in ("哔哩哔哩", "bilibili")) and "/shorts/" not in u:
+        return "single_video_page", "B站页面不支持方向键切短视频"
+
+    # 2. Native desktop short-video clients
+    if p in ("douyin.exe", "kuaishou.exe", "douyin", "kuaishou"):
+        if "搜索" in t:
+            return "unknown", "当前为客户端搜索结果页，不确定是否为短视频流"
+        return "short_video_feed", f"原生短视频客户端（{process}）"
+
+    # 3. Browser short-video feeds (require explicit feed URL or unambiguous feed title)
+    if p in _BROWSER_PROCS:
+        if u:
+            if "youtube.com/shorts/" in u:
+                return "short_video_feed", "YouTube Shorts 短视频流"
+            if "kuaishou.com/short-video" in u or "kuaishou.com/brilliant" in u:
+                return "short_video_feed", "快手短视频流"
+            if "douyin.com" in host or "douyin.com" in u:
+                if "/search/" in path or "/search?" in u:
+                    return "unknown", "抖音搜索结果网格页，不确定是否处于单列短视频流"
+                if path in ("", "/") or any(path.startswith(pref) for pref in ("/discover", "/follow", "/jingxuan", "/recommend", "/video/", "/user/")):
+                    return "short_video_feed", "抖音短视频流"
+                return "unknown", f"抖音子页面（{path}）不确定是否为短视频流"
+            return "unknown", "当前网页不是已知短视频流"
+        # No URL available (e.g. non-UIA browser or test) -> require explicit Douyin/Kuaishou non-search title
+        if any(k in t for k in ("抖音", "douyin", "快手", "kuaishou")) and "搜索" not in t and "/search/" not in t:
+            return "short_video_feed", "窗口标题匹配短视频平台"
+        return "unknown", "未获取到网页 URL 且标题不能确认是短视频流"
+
+    return "unknown", "当前前台不是短视频客户端或浏览器"
 
 _VIDEO_OR_BROWSER_TOKENS = (
     "抖音",
@@ -119,6 +189,22 @@ class VideoAdapter:
             )
 
         active = self.sensor.get_active_window_meta()
+        cur_url = ""
+        if (active.process or "").strip().lower() in _BROWSER_PROCS and active.hwnd:
+            try:
+                cur_url = read_browser_address_url(int(active.hwnd))
+            except Exception:
+                cur_url = ""
+        scene, scene_reason = classify_video_scene(active.title, active.process, url=cur_url)
+        if scene != "short_video_feed":
+            return StepExecutionResult(
+                ok=False,
+                action="video_swipe",
+                method_used="scene_guard",
+                error="当前不确定是不是短视频流",
+                data={"scene": scene, "reason": scene_reason, "url": cur_url, "title": active.title},
+            )
+
         region = active.rect if (active.rect and active.rect[2] > active.rect[0] + 100) else None
 
         diffs: list[float] = []

@@ -116,12 +116,12 @@ class ActionVerifier:
                 observed_summary=obs_summary,
             )
 
-        # Short-video stuck condition: stop immediately, do NOT retry blindly
+        # Short-video stuck or uncertain-scene condition: stop immediately, do NOT retry blindly
         if action.action == ActionType.VIDEO_SWIPE and not result.ok:
-            if "滑不动了" in result.error:
+            if "滑不动了" in result.error or "当前不确定是不是短视频流" in result.error:
                 return VerificationResult(
                     passed=False,
-                    reason="滑不动了，可能是页面变了",
+                    reason=result.error,
                     should_retry=False,
                     observed_summary=obs_summary,
                     metrics=dict(result.data),

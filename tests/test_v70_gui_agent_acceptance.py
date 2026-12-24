@@ -180,6 +180,7 @@ async def test_case_05_douyin_search_vivo(tmp_path: Path) -> None:
 async def test_case_06_swipe_two_videos(tmp_path: Path) -> None:
     """6. 下滑两个视频 -> 按键切换2次并通过像素差校验."""
     tm, desktop, sensor, _cdp = _build_harness(tmp_path)
+    sensor.get_active_window_meta.return_value = WindowMeta(hwnd=1001, title="抖音-记录美好生活", process="douyin.exe", rect=(0, 0, 1280, 720))
     frames = [
         Image.fromarray(np.full((80, 80, 3), 10, dtype=np.uint8)),
         Image.fromarray(np.full((80, 80, 3), 120, dtype=np.uint8)),
@@ -207,6 +208,7 @@ async def test_case_08_emergency_stop_pauses_immediately(tmp_path: Path) -> None
     """8. 执行到一半按急停热键 -> 立刻停止，语音说'已暂停'."""
     spoken: list[str] = []
     tm, desktop, sensor, _cdp = _build_harness(tmp_path, spoken=spoken)
+    sensor.get_active_window_meta.return_value = WindowMeta(hwnd=1001, title="抖音-记录美好生活", process="douyin.exe", rect=(0, 0, 1280, 720))
 
     async def _trigger_stop_during_wait() -> None:
         await asyncio.sleep(0.05)

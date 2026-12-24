@@ -152,6 +152,7 @@ async def test_chat_draft_never_sends_and_requires_confirm() -> None:
 
 async def test_video_swipe_detects_stuck_after_two_unchanged() -> None:
     exe, _desktop, _cdp, sensor, _estop = _make_executor()
+    sensor.get_active_window_meta.return_value = WindowMeta(hwnd=111, title="抖音-记录美好生活", process="douyin.exe", rect=(0, 0, 1280, 720))
     static_img = Image.fromarray(np.full((80, 80, 3), 120, dtype=np.uint8))
     sensor.capture_screen_pil.return_value = static_img
 
