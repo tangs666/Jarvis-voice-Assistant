@@ -128,7 +128,13 @@ class ActionVerifier:
                 )
 
         if not result.ok:
-            if action.action == ActionType.WAIT or "等待超时" in result.error or "请告诉我安装路径" in result.error:
+            if (
+                action.action == ActionType.WAIT
+                or "等待超时" in result.error
+                or "请告诉我安装路径" in result.error
+                or "管理员权限开的" in result.error
+                or "手动输入" in result.error
+            ):
                 return VerificationResult(
                     passed=False,
                     reason=result.error or f"{action.action.value} 执行失败",

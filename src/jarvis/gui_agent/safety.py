@@ -17,11 +17,23 @@ from jarvis.gui_agent.models import ActionType, GUIAction
 # FORBIDDEN sensitive windows (password / payment / banking) -> ZERO screenshot, ZERO read, ZERO action.
 _FORBIDDEN_SENSITIVE_RE = re.compile(
     r"(支付宝|alipay|微信支付|wechat\s*pay|收银台|收银|付款|支付密码|确认支付|立即支付|"
-    r"网银|网上银行|个人网上银行|企业网银|手机银行|netbank|银行卡|paypal|checkout|credit\s*card|bank\b|"
+    r"网银|网上银行|个人网上银行|企业网银|手机银行|netbank|银行卡|卡号|身份证|paypal|checkout|credit\s*card|bank\b|"
     r"密码|password|passwd|pin\s*code|1password|bitwarden|keepass|lastpass|"
     r"登录密码|安全登录|安全键盘|u盾|usbkey|验证码|otp\b|two[- ]factor|2fa\b)",
     re.IGNORECASE,
 )
+
+# Default-deny sensitive input context keywords (Item 4): better false positive than mistyping!
+_SENSITIVE_INPUT_KEYWORDS_RE = re.compile(
+    r"(密码|passwd|password|登录|验证|支付|卡号|验证码|身份证)",
+    re.IGNORECASE,
+)
+
+
+def match_sensitive_input_keyword(text: str) -> str | None:
+    """Return the first sensitive input keyword found in text (or None)."""
+    m = _SENSITIVE_INPUT_KEYWORDS_RE.search(text or "")
+    return m.group(0) if m else None
 
 _SYSTEM_SETTINGS_TARGETS = frozenset(
     {"设置", "settings", "ms-settings:", "regedit", "注册表", "control", "控制面板", "cmd_admin"}

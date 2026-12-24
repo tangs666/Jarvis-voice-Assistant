@@ -31,11 +31,13 @@ from jarvis.gui_agent.safety import (
 )
 from jarvis.gui_agent.sensing.screen_sensor import ScreenSensor
 from jarvis.os_control.desktop import (
+    ADMIN_ELEVATION_ERROR,
     DesktopController,
     _win32_get_clipboard,
     _win32_restore_clipboard_formats,
     _win32_set_clipboard,
     _win32_snapshot_clipboard_formats,
+    is_window_elevated_above_current,
 )
 
 
@@ -114,6 +116,43 @@ class ActionExecutor:
                     sensitive_blocked=True,
                     error=reason or "这个页面我不碰",
                 )
+
+        # Admin-elevation (UIPI) guard: report immediately without silent failure or retries!
+        if action.action in (
+            ActionType.CLICK,
+            ActionType.TYPE,
+            ActionType.HOTKEY,
+            ActionType.SCROLL,
+            ActionType.FOCUS_WINDOW,
+            ActionType.CLOSE_WINDOW,
+            ActionType.WINDOW_CONTROL,
+        ):
+            check_hwnd = int(getattr(active_win, "hwnd", 0) or 0) if active_win is not None else 0
+            if action.action in (ActionType.FOCUS_WINDOW, ActionType.CLOSE_WINDOW, ActionType.WINDOW_CONTROL):
+                tgt_w = (action.match or action.target or "").strip()
+                if tgt_w and (action.operation or "").lower() not in ("list", "minimize_all"):
+                    found_w = self.desktop.find_window(tgt_w)
+                    check_hwnd = int(getattr(found_w, "hwnd", 0) or 0) if found_w is not None else 0
+            if check_hwnd and is_window_elevated_above_current(check_hwnd):
+                return StepExecutionResult(
+                    ok=False,
+                    action=action.action.value,
+                    method_used="uipi_guard",
+                    error=ADMIN_ELEVATION_ERROR,
+                )
+
+        # Default-deny sensitive input context guard (Item 4): keywords in target/focused control/siblings/OCR
+        if action.action == ActionType.TYPE or (action.action == ActionType.CLICK and isinstance(action.value, str)):
+            hint = str(action.value or action.target or "") if action.action == ActionType.CLICK else ""
+            if hasattr(self.sensor, "check_sensitive_input_context"):
+                in_res = self.sensor.check_sensitive_input_context(active=active_win, target_hint=hint)
+                if isinstance(in_res, tuple) and len(in_res) == 2 and bool(in_res[0]):
+                    return StepExecutionResult(
+                        ok=False,
+                        action=action.action.value,
+                        sensitive_blocked=True,
+                        error=str(in_res[1]) or "检测到敏感输入区域，请手动输入，程序不碰",
+                    )
 
         # Software whitelist check across app/window/input actions (skip Jarvis host processes)
         app_target = (

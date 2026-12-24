@@ -9,7 +9,13 @@ from pathlib import Path
 from jarvis.config import PROJECT_ROOT
 from jarvis.gui_agent.models import StepExecutionResult
 from jarvis.gui_agent.sensing.screen_sensor import ScreenSensor
-from jarvis.os_control.desktop import DesktopController, _win32_get_clipboard, _win32_set_clipboard
+from jarvis.os_control.desktop import (
+    ADMIN_ELEVATION_ERROR,
+    DesktopController,
+    _win32_get_clipboard,
+    _win32_set_clipboard,
+    is_window_elevated_above_current,
+)
 from jarvis.os_control.windows import AppLauncher
 
 _SYSTEM_PROTECTED_RE = re.compile(r"(c:\\windows|c:\\program files|system32|syswow64)", re.IGNORECASE)
@@ -41,6 +47,13 @@ class FileDesktopAdapter:
             ok_f, msg_f = self.desktop.focus_window(name)
             if ok_f:
                 return StepExecutionResult(ok=True, action="open_app", method_used="focus_existing", summary=f"{name}已打开")
+            if ADMIN_ELEVATION_ERROR in msg_f or is_window_elevated_above_current(getattr(existing, "hwnd", 0)):
+                return StepExecutionResult(
+                    ok=False,
+                    action="open_app",
+                    method_used="uipi_guard",
+                    error=ADMIN_ELEVATION_ERROR,
+                )
             if name.lower() not in _TRAY_WAKE_APPS:
                 return StepExecutionResult(
                     ok=False,

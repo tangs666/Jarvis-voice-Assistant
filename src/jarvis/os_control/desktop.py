@@ -182,6 +182,66 @@ class INPUT(ctypes.Structure):
     _fields_ = [("type", ctypes.c_ulong), ("u", _INPUTUNION)]
 
 
+ADMIN_ELEVATION_ERROR = "这个软件是管理员权限开的，我操作不了，请用管理员身份重启我"
+
+
+def is_process_elevated_above_current(pid: int) -> bool:
+    """Return True if target PID runs elevated (admin) while current process does not."""
+    if sys.platform != "win32" or not pid:
+        return False
+    try:
+        if bool(ctypes.windll.shell32.IsUserAnAdmin()):
+            return False
+    except Exception:
+        return False
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    TOKEN_QUERY = 0x0008
+    TokenElevation = 20
+    ERROR_ACCESS_DENIED = 5
+    kernel32 = ctypes.windll.kernel32
+    advapi32 = ctypes.windll.advapi32
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+
+    h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not h_proc:
+        return int(ctypes.GetLastError()) == ERROR_ACCESS_DENIED
+    try:
+        h_tok = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(h_proc, TOKEN_QUERY, ctypes.byref(h_tok)):
+            return int(ctypes.GetLastError()) == ERROR_ACCESS_DENIED
+        try:
+            elev = wintypes.DWORD(0)
+            ret_len = wintypes.DWORD(0)
+            if advapi32.GetTokenInformation(h_tok, TokenElevation, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(ret_len)):
+                return bool(elev.value)
+        finally:
+            kernel32.CloseHandle(h_tok)
+    finally:
+        kernel32.CloseHandle(h_proc)
+    return False
+
+
+def is_window_elevated_above_current(hwnd: int) -> bool:
+    """Return True if the process owning `hwnd` runs elevated above the current process."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        pid = wintypes.DWORD(0)
+        ctypes.windll.user32.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid))
+        if not pid.value:
+            return False
+        return is_process_elevated_above_current(int(pid.value))
+    except Exception:
+        return False
+
+
 def is_sensitive_window(title: str, process: str = "") -> bool:
     """Return True if the window belongs to a chat/messaging or payment/banking app."""
     return bool(_SENSITIVE_WINDOW_RE.search(f"{title or ''} {process or ''}"))
@@ -616,6 +676,8 @@ class DesktopController:
             return False, f"未找到与「{query}」匹配的可见窗口。"
         user32 = ctypes.windll.user32
         hwnd = win.hwnd
+        if is_window_elevated_above_current(hwnd):
+            return False, ADMIN_ELEVATION_ERROR
         user32.ShowWindow(hwnd, SW_RESTORE if win.minimized else SW_SHOW)
 
         # Proven topmost-pulse + AttachThreadInput to lift QQ/WeChat above maximized HUD windows
@@ -646,7 +708,12 @@ class DesktopController:
         return (
             (True, f"已切换到窗口：{win.title}")
             if is_fg
-            else (False, f"窗口存在但未能置顶：{win.title}")
+            else (
+                False,
+                ADMIN_ELEVATION_ERROR
+                if is_window_elevated_above_current(hwnd)
+                else f"窗口存在但未能置顶：{win.title}",
+            )
         )
 
     def window_action(self, action: str, target: str = "") -> tuple[bool, str]:

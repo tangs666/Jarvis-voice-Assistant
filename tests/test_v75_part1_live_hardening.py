@@ -115,3 +115,67 @@ def test_case6_short_video_scene_classification_and_guard() -> None:
     assert res.error == "当前不确定是不是短视频流"
     desktop.send_hotkey.assert_not_called()
 
+
+def test_item4_sensitive_input_keywords_block_type_and_click() -> None:
+    from jarvis.gui_agent.executor.action_executor import ActionExecutor
+    from jarvis.gui_agent.models import ActionType, GUIAction
+    from jarvis.gui_agent.safety import AppWhitelistGuard, EmergencyStopController, match_sensitive_input_keyword
+    from jarvis.gui_agent.sensing.screen_sensor import ScreenSensor
+
+    keywords = ["密码", "passwd", "登录", "验证", "支付", "卡号", "验证码", "身份证"]
+    for kw in keywords:
+        assert match_sensitive_input_keyword(f"请输入{kw}继续") is not None, f"missed keyword {kw}"
+
+        desktop = MagicMock()
+        sensor = ScreenSensor(desktop=desktop)
+        win = WindowMeta(hwnd=0, title=f"用户{kw}窗口", process="notepad.exe")
+        sensor.get_active_window_meta = lambda w=win: w  # type: ignore[method-assign]
+        sensor.check_sensitive_block = lambda active=None: (False, "")  # type: ignore[method-assign]
+
+        ex = ActionExecutor(
+            desktop=desktop,
+            sensor=sensor,
+            browser=MagicMock(),
+            chat=MagicMock(),
+            video=MagicMock(),
+            files=MagicMock(),
+            whitelist=AppWhitelistGuard(["notepad"]),
+            emergency_stop=EmergencyStopController(),
+        )
+        res = asyncio.run(ex.execute(GUIAction(action=ActionType.TYPE, text="secret123")))
+        assert not res.ok and res.sensitive_blocked is True, f"TYPE not blocked for {kw}"
+        assert "手动输入" in res.error
+        desktop.send_hotkey.assert_not_called()
+
+
+def test_item5_admin_elevated_window_exact_message_no_retry(tmp_path: Path) -> None:
+    from jarvis.config import AppConfig
+    from jarvis.core.events import EventBus
+    from jarvis.core.state import StateMachine
+    from jarvis.gui_agent.models import ActionPlan, ActionType, GUIAction
+    from jarvis.gui_agent.task_manager import GUITaskManager
+    from jarvis.os_control.desktop import ADMIN_ELEVATION_ERROR
+
+    cfg = AppConfig()
+    cfg.gui_agent.log_dir = str(tmp_path / "logs")
+    cfg.gui_agent.screenshot_dir = str(tmp_path / "shots")
+    spoken: list[str] = []
+    mgr = GUITaskManager(cfg, events=EventBus(), state_machine=StateMachine(), speak_fn=spoken.append)
+    mgr.sensor.observe = lambda **kw: None  # type: ignore[method-assign]
+    mgr.sensor.check_sensitive_block = lambda: (False, "")  # type: ignore[method-assign]
+    mgr.sensor.get_active_window_meta = lambda: WindowMeta(hwnd=98765, title="记事本", process="notepad.exe")  # type: ignore[method-assign]
+
+    calls = [0]
+
+    def _elev(_hwnd: int) -> bool:
+        calls[0] += 1
+        return True
+
+    with patch("jarvis.gui_agent.executor.action_executor.is_window_elevated_above_current", side_effect=_elev):
+        plan = ActionPlan(goal="输入测试", steps=[GUIAction(action=ActionType.TYPE, text="hello")], source="deterministic")
+        out = asyncio.run(mgr._run_steps_plan(plan))
+
+    assert ADMIN_ELEVATION_ERROR in out
+    assert calls[0] == 1  # Immediate fail, ZERO retries!
+
+

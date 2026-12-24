@@ -23,7 +23,11 @@ from jarvis.gui_agent.models import (
     UIElementInfo,
     WindowMeta,
 )
-from jarvis.gui_agent.safety import is_forbidden_sensitive_window
+from jarvis.gui_agent.safety import (
+    is_chat_app_window,
+    is_forbidden_sensitive_window,
+    match_sensitive_input_keyword,
+)
 from jarvis.os_control.desktop import DesktopController, _win32_get_clipboard
 from jarvis.os_control.sky_context import ocr_pil_image
 from jarvis.vision.screen import get_active_window_context
@@ -379,6 +383,103 @@ class ScreenSensor:
             focused_is_password=(is_pw or child_pw),
             url=extracted_url,
         )
+
+    def check_sensitive_input_context(
+        self,
+        *,
+        active: WindowMeta | None = None,
+        target_hint: str = "",
+    ) -> tuple[bool, str]:
+        """Default-deny pre-input guard: inspects target, title, URL, focused control, sibling labels, and custom UI OCR."""
+        win = active or self.get_active_window_meta()
+        blocked, reason = self.check_sensitive_block(win)
+        if blocked:
+            return True, reason
+
+        for raw_txt in (target_hint, win.title, win.process):
+            kw = match_sensitive_input_keyword(raw_txt or "")
+            if kw:
+                return True, f"检测到敏感输入区域（{kw}），请手动输入，程序不碰"
+
+        if sys.platform != "win32" or not win.hwnd:
+            return False, ""
+        try:
+            is_real = bool(ctypes.windll.user32.IsWindow(int(win.hwnd)))
+        except Exception:
+            is_real = False
+        if not is_real:
+            return False, ""
+
+        addr_url = read_browser_address_url(int(win.hwnd))
+        if addr_url:
+            kw_url = match_sensitive_input_keyword(addr_url)
+            if kw_url:
+                return True, f"检测到敏感输入页面（{kw_url}），请手动输入，程序不碰"
+
+        # Inspect focused UIA control, parent, and up to 12 sibling labels (周边文案)
+        foc_name = ""
+        named_ctrl_count = 0
+        try:
+            import uiautomation as auto
+
+            ctrl = auto.GetFocusedControl()
+            if ctrl is not None:
+                if bool(getattr(ctrl, "IsPassword", False)):
+                    return True, "检测到密码输入框，请手动输入，程序不碰"
+                foc_name = str(getattr(ctrl, "Name", "") or "")
+                candidates_txt = [
+                    foc_name,
+                    str(getattr(ctrl, "AutomationId", "") or ""),
+                    str(getattr(ctrl, "HelpText", "") or ""),
+                ]
+                parent = None
+                try:
+                    parent = ctrl.GetParentControl()
+                except Exception:
+                    parent = None
+                if parent is not None:
+                    candidates_txt.append(str(getattr(parent, "Name", "") or ""))
+                    try:
+                        for sib in (parent.GetChildren() or [])[:12]:
+                            sn = str(getattr(sib, "Name", "") or "").strip()
+                            if sn:
+                                named_ctrl_count += 1
+                                candidates_txt.append(sn)
+                            if bool(getattr(sib, "IsPassword", False)):
+                                return True, "检测到周边密码输入框，请手动输入，程序不碰"
+                    except Exception:
+                        pass
+                for txt in candidates_txt:
+                    kw_c = match_sensitive_input_keyword(txt)
+                    if kw_c:
+                        return True, f"检测到敏感输入区域（{kw_c}），请手动输入，程序不碰"
+        except Exception:
+            pass
+
+        # Self-drawn UI fallback (e.g. Tkinter / Canvas / custom login dialogs) when UIA has no labels
+        if not foc_name.strip() and not is_chat_app_window(win.title, win.process):
+            win_area = 0
+            if win.rect:
+                win_area = max(0, win.rect[2] - win.rect[0]) * max(0, win.rect[3] - win.rect[1])
+            if named_ctrl_count < 3 and (win_area == 0 or win_area <= 900_000):
+                try:
+                    ctrls = self.read_uia_controls(hwnd=int(win.hwnd), max_controls=20, max_depth=3)
+                    for c in ctrls:
+                        if c.is_password:
+                            return True, "检测到密码输入框，请手动输入，程序不碰"
+                        kw_u = match_sensitive_input_keyword(c.name)
+                        if kw_u:
+                            return True, f"检测到敏感输入区域（{kw_u}），请手动输入，程序不碰"
+                    if not any((c.name or "").strip() for c in ctrls) and win.rect:
+                        img = self.capture_screen_pil(region=win.rect)
+                        if img is not None:
+                            for ln in ocr_pil_image(img, upscale=1.6, timeout=4.0):
+                                kw_o = match_sensitive_input_keyword(ln.text)
+                                if kw_o:
+                                    return True, f"检测到敏感输入区域（{kw_o}），请手动输入，程序不碰"
+                except Exception:
+                    pass
+        return False, ""
 
     def capture_screen_pil(self, region: tuple[int, int, int, int] | None = None) -> Image.Image:
         """Capture full virtual screen or (left, top, right, bottom) box via mss."""

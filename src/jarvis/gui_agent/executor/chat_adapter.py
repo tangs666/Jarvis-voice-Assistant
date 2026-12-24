@@ -385,6 +385,16 @@ class ChatAdapter:
             if not ok_cf:
                 return StepExecutionResult(ok=False, action="chat_draft", error=cf_err, data={"sent": False, "verified": False})
 
+            if hasattr(self.sensor, "check_sensitive_input_context"):
+                in_res = self.sensor.check_sensitive_input_context()
+                if isinstance(in_res, tuple) and len(in_res) == 2 and bool(in_res[0]):
+                    return StepExecutionResult(
+                        ok=False,
+                        action="chat_draft",
+                        sensitive_blocked=True,
+                        error=str(in_res[1]) or "检测到敏感输入区域，请手动输入，程序不碰",
+                    )
+
             if not _win32_set_clipboard(content):
                 return StepExecutionResult(ok=False, action="chat_draft", error="写入剪贴板失败")
             self.desktop.send_hotkey("ctrl+v")
@@ -520,6 +530,16 @@ class ChatAdapter:
                 summary="输入框已清空",
                 data={"cleared": True, "text": ""},
             )
+
+        if hasattr(self.sensor, "check_sensitive_input_context"):
+            in_res = self.sensor.check_sensitive_input_context()
+            if isinstance(in_res, tuple) and len(in_res) == 2 and bool(in_res[0]):
+                return StepExecutionResult(
+                    ok=False,
+                    action="chat_clear",
+                    sensitive_blocked=True,
+                    error=str(in_res[1]) or "检测到敏感输入区域，请手动输入，程序不碰",
+                )
 
         prev_clip = _win32_get_clipboard()
         prev_formats = _win32_snapshot_clipboard_formats() if prev_clip is None else []
