@@ -97,6 +97,8 @@ ui:
   theme: stark_gold
   boot_animation: true
   global_hotkey: Ctrl+Shift+J
+  orb_position: null
+  disable_system_notifications: true
   max_log_lines: 250
   telemetry_interval_ms: 1200
 
@@ -117,6 +119,14 @@ gui_agent:
   startup_mode: manual
   browser_mode: daily
   emergency_stop_hotkey: Ctrl+Alt+Q
+  toggle_ui_hotkey: Ctrl+Alt+H
+  demo_test_mode: false
+  orb_avoid_margin_px: 120
+  coexist_overlay_mode: true
+  known_conflict_overlays:
+    - fly-island.exe
+    - AntigravityAura.exe
+    - NVIDIA Overlay.exe
   mouse_takeover_enabled: true
   mouse_takeover_threshold_px: 24
   confirm_before_send: true

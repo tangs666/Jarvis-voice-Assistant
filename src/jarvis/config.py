@@ -129,6 +129,8 @@ class UIConfig(BaseModel):
     theme: Literal["stark_gold", "arc_cyan", "combat_red"] = "stark_gold"
     boot_animation: bool = True
     global_hotkey: str = "Ctrl+Shift+J"
+    orb_position: list[int] | None = None
+    disable_system_notifications: bool = True
     max_log_lines: int = Field(default=250, ge=50, le=2000)
     telemetry_interval_ms: int = Field(default=1200, ge=500, le=10000)
 
@@ -158,6 +160,17 @@ class GUIAgentConfig(BaseModel):
     startup_mode: Literal["manual", "listen", "resident"] = "manual"
     browser_mode: Literal["daily", "managed"] = "daily"
     emergency_stop_hotkey: str = "Ctrl+Alt+Q"
+    toggle_ui_hotkey: str = "Ctrl+Alt+H"
+    demo_test_mode: bool = False
+    orb_avoid_margin_px: int = Field(default=120, ge=40, le=400)
+    coexist_overlay_mode: bool = True
+    known_conflict_overlays: list[str] = Field(
+        default_factory=lambda: [
+            "fly-island.exe",
+            "AntigravityAura.exe",
+            "NVIDIA Overlay.exe",
+        ]
+    )
     mouse_takeover_enabled: bool = True
     mouse_takeover_threshold_px: int = Field(default=24, ge=8, le=200)
     confirm_before_send: bool = True

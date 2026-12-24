@@ -12,6 +12,8 @@ from typing import Any
 
 from jarvis.config import AppConfig
 from jarvis.gui_agent.models import PlatformNotSupportedError
+from jarvis.gui_agent.overlay_coexist import format_overlay_scan_report, scan_topmost_overlays
+from jarvis.os_control.hotkey import probe_hotkey_conflicts
 
 PLATFORM_CAPABILITY_MATRIX: dict[str, dict[str, str]] = {
     "win32": {
@@ -66,6 +68,8 @@ class EnvCheckReport:
     backends: dict[str, bool] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     permission_hints: list[str] = field(default_factory=list)
+    detected_overlays: list[dict[str, Any]] = field(default_factory=list)
+    hotkey_conflicts: list[dict[str, Any]] = field(default_factory=list)
     summary_line: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -80,6 +84,8 @@ class EnvCheckReport:
             "backends": dict(self.backends),
             "warnings": list(self.warnings),
             "permission_hints": list(self.permission_hints),
+            "detected_overlays": list(self.detected_overlays),
+            "hotkey_conflicts": list(self.hotkey_conflicts),
             "summary_line": self.summary_line,
         }
 
@@ -235,7 +241,25 @@ def run_startup_self_check(config: AppConfig | None = None) -> EnvCheckReport:
     if not has_gui:
         warnings.insert(0, session_msg)
 
-    summary_parts = [f"[环境自检] {session_msg}", probe["summary"]]
+    overlays = scan_topmost_overlays(
+        config.gui_agent.known_conflict_overlays if config is not None else None
+    )
+    overlay_dicts = [o.to_dict() for o in overlays]
+    overlay_report = format_overlay_scan_report(overlays)
+
+    hotkey_conflicts: list[dict[str, Any]] = []
+    if config is not None:
+        hk_map = {
+            "急停热键": config.gui_agent.emergency_stop_hotkey,
+            "唤起热键": config.ui.global_hotkey,
+            "开关界面热键": config.gui_agent.toggle_ui_hotkey,
+        }
+        hotkey_conflicts = probe_hotkey_conflicts(hk_map)
+        for hc in hotkey_conflicts:
+            if not hc.get("available") and hc.get("message"):
+                warnings.append(str(hc["message"]))
+
+    summary_parts = [f"[环境自检] {session_msg}", probe["summary"], overlay_report]
     if warnings:
         summary_parts.extend(f"[提示] {w}" for w in warnings)
 
@@ -250,5 +274,7 @@ def run_startup_self_check(config: AppConfig | None = None) -> EnvCheckReport:
         backends=probe["backends"],
         warnings=warnings,
         permission_hints=hints,
+        detected_overlays=overlay_dicts,
+        hotkey_conflicts=hotkey_conflicts,
         summary_line="\n".join(summary_parts),
     )

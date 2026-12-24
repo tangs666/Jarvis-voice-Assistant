@@ -75,14 +75,75 @@ class ActiveDraft:
         return (time.monotonic() - self.created_at) > ttl_s
 
 
+_REMARK_MARKER_CHARS = ("(", ")", "（", "）", "[", "]", "【", "】")
+
+
+def _is_remark_free(name: str, query_low: str) -> bool:
+    s = (name or "").strip()
+    if any(ch in s for ch in _REMARK_MARKER_CHARS):
+        return False
+    if "-" in s and s.lower() != query_low:
+        return False
+    return True
+
+
+def match_contact_strict(query: str, candidates: list[str]) -> tuple[str | None, list[str]]:
+    """Strictly match a contact without guessing when multiple ambiguous results appear.
+
+    Rule:
+    1) Single exact match -> return it.
+    2) Substring matches: single hit -> return it; multiple hits -> pick unique remark-free hit
+       (e.g. '我的电脑' over '我的电脑（备注）'), otherwise return (None, ambiguous[:5]).
+    3) Fuzzy difflib fallback only if unique.
+    """
+    q = (query or "").strip().lower()
+    if not q or not candidates:
+        return None, []
+    dedup: list[str] = []
+    seen_low: set[str] = set()
+    for c in candidates:
+        cs = (c or "").strip()
+        if not cs:
+            continue
+        cl = cs.lower()
+        if cl not in seen_low:
+            seen_low.add(cl)
+            dedup.append(cs)
+
+    exact = [c for c in dedup if c.lower() == q]
+    if len(exact) == 1:
+        return exact[0], exact
+    if len(exact) > 1:
+        return None, exact[:5]
+
+    subs = [c for c in dedup if q in c.lower()]
+    if len(subs) == 1:
+        return subs[0], subs
+    if len(subs) > 1:
+        clean = [c for c in subs if _is_remark_free(c, q)]
+        if len(clean) == 1:
+            return clean[0], subs[:5]
+        return None, subs[:5]
+
+    best = difflib.get_close_matches(q, [c.lower() for c in dedup], n=2, cutoff=0.55)
+    if len(best) == 1:
+        for c in dedup:
+            if c.lower() == best[0]:
+                return c, [c]
+    if len(best) > 1:
+        hits = [c for c in dedup if c.lower() in set(best)]
+        return None, hits[:5]
+    return None, []
+
+
 def fuzzy_match_contact(query: str, candidates: list[str]) -> str | None:
     """Match '张三' to '张三（同事）' etc. cleanly."""
+    hit, _ambig = match_contact_strict(query, candidates)
+    if hit is not None:
+        return hit
     q = (query or "").strip().lower()
     if not q or not candidates:
         return None
-    for c in candidates:
-        if c.strip().lower() == q:
-            return c
     subs = [c for c in candidates if q in c.lower()]
     if subs:
         subs.sort(key=len)
@@ -164,19 +225,19 @@ class ChatAdapter:
         assert r is not None
         return ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2)
 
-    def _select_contact_uia(self, hwnd: int, contact: str) -> str | None:
+    def _select_contact_uia(self, hwnd: int, contact: str) -> tuple[str | None, list[str]]:
         controls = self.sensor.read_uia_controls(hwnd=hwnd, max_controls=60, max_depth=5)
         names = [c.name for c in controls if c.name and not c.is_password and c.rect is not None]
-        hit = fuzzy_match_contact(contact, names)
+        hit, ambiguous = match_contact_strict(contact, names)
         if not hit:
-            return None
+            return None, ambiguous if len(ambiguous) > 1 else []
         for c in controls:
             if c.name == hit and c.rect is not None:
                 cx = (c.rect[0] + c.rect[2]) // 2
                 cy = (c.rect[1] + c.rect[3]) // 2
                 self.desktop.mouse_action("click", x=cx, y=cy)
-                return hit
-        return None
+                return hit, []
+        return None, []
 
     def _is_real_hwnd(self, hwnd: int) -> bool:
         return bool(sys.platform == "win32" and hwnd and ctypes.windll.user32.IsWindow(int(hwnd)))
@@ -276,7 +337,7 @@ class ChatAdapter:
             matches.append(w)
         if not matches:
             return None
-        hit_title = fuzzy_match_contact(cq, [m.title for m in matches])
+        hit_title, _ambig = match_contact_strict(cq, [m.title for m in matches])
         if not hit_title:
             return None
         for m in matches:
@@ -342,7 +403,17 @@ class ChatAdapter:
                 self.desktop.send_hotkey("ctrl+v")
                 if not await cancellable_sleep(0.8, token=token):
                     return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
-                hit_name = self._select_contact_uia(win.hwnd, contact_q)
+                hit_name, ambiguous = self._select_contact_uia(win.hwnd, contact_q)
+                if ambiguous:
+                    return StepExecutionResult(
+                        ok=False,
+                        action="chat_draft",
+                        needs_confirm=True,
+                        confirm_prompt=f"找到多个匹配联系人：{'、'.join(ambiguous[:4])}，请问要选哪一个？",
+                        confirm_options=ambiguous[:4] + ["取消"],
+                        error="联系人匹配不唯一",
+                        data={"app": spec.label, "candidates": ambiguous[:5], "sent": False},
+                    )
                 if hit_name:
                     matched_contact = hit_name
                 else:

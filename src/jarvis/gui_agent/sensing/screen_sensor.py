@@ -456,7 +456,8 @@ class ScreenSensor:
         except Exception:
             pass
 
-        # Self-drawn UI fallback (e.g. Tkinter / Canvas / custom login dialogs) when UIA has no labels
+        # Self-drawn UI fallback (e.g. Tkinter / WPF / Canvas login dialogs) when UIA only exposes generic wrappers
+        generic_uia_names = {"", "pane", "custom", "tkchild", "tk", "client", "window", "root", "desktop"}
         if not foc_name.strip() and not is_chat_app_window(win.title, win.process):
             win_area = 0
             if win.rect:
@@ -464,16 +465,22 @@ class ScreenSensor:
             if named_ctrl_count < 3 and (win_area == 0 or win_area <= 900_000):
                 try:
                     ctrls = self.read_uia_controls(hwnd=int(win.hwnd), max_controls=20, max_depth=3)
+                    meaningful_labels = 0
+                    win_title_norm = (win.title or "").strip().lower()
                     for c in ctrls:
                         if c.is_password:
                             return True, "检测到密码输入框，请手动输入，程序不碰"
-                        kw_u = match_sensitive_input_keyword(c.name)
+                        cname = (c.name or "").strip()
+                        cname_low = cname.lower()
+                        if cname_low not in generic_uia_names and cname_low != win_title_norm:
+                            meaningful_labels += 1
+                        kw_u = match_sensitive_input_keyword(cname)
                         if kw_u:
                             return True, f"检测到敏感输入区域（{kw_u}），请手动输入，程序不碰"
-                    if not any((c.name or "").strip() for c in ctrls) and win.rect:
+                    if meaningful_labels == 0 and win.rect:
                         img = self.capture_screen_pil(region=win.rect)
                         if img is not None:
-                            for ln in ocr_pil_image(img, upscale=1.6, timeout=4.0):
+                            for ln in ocr_pil_image(img, upscale=1.8, timeout=4.0):
                                 kw_o = match_sensitive_input_keyword(ln.text)
                                 if kw_o:
                                     return True, f"检测到敏感输入区域（{kw_o}），请手动输入，程序不碰"

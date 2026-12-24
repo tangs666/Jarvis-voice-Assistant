@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import QPoint, Qt, pyqtSignal
-from PyQt6.QtGui import QKeyEvent, QMouseEvent
-from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtGui import QKeyEvent, QMouseEvent, QShowEvent
+from PyQt6.QtWidgets import QApplication, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from jarvis.core.state import JarvisState
+from jarvis.gui_agent.overlay_coexist import (
+    apply_non_competing_zorder,
+    compute_safe_dock_position,
+    scan_topmost_overlays,
+)
 from jarvis.ui.widgets.holo_core import HoloCoreWidget
 
 
@@ -17,15 +22,31 @@ class FloatingOrbWidget(QWidget):
     toggle_mic_requested = pyqtSignal()
     interrupt_requested = pyqtSignal()
 
-    def __init__(self, parent: QWidget | None = None, *, always_on_top: bool = True, theme_id: str = "stark_gold") -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        always_on_top: bool = True,
+        theme_id: str = "stark_gold",
+        coexist_mode: bool = True,
+        known_conflict_overlays: list[str] | None = None,
+        saved_pos: tuple[int, int] | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._coexist_mode = bool(coexist_mode)
+        self._known_conflict_overlays = list(known_conflict_overlays or [])
+        self._saved_pos = saved_pos
+        self._docked_once = False
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
-        if always_on_top:
+        if always_on_top and not self._coexist_mode:
             flags |= Qt.WindowType.WindowStaysOnTopHint
         self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.resize(230, 260)
+        if self._coexist_mode:
+            self.resize(160, 160)
+        else:
+            self.resize(230, 260)
         self._drag_pos: QPoint | None = None
 
         layout = QVBoxLayout(self)
@@ -85,6 +106,29 @@ class FloatingOrbWidget(QWidget):
 
     def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:
         self._drag_pos = None
+
+    def showEvent(self, event: QShowEvent | None) -> None:
+        super().showEvent(event)
+        overlays = scan_topmost_overlays(self._known_conflict_overlays or None)
+        if not self._docked_once:
+            self._docked_once = True
+            screen = QApplication.primaryScreen()
+            if screen is not None:
+                geo = screen.geometry()
+                x, y, _ = compute_safe_dock_position(
+                    (geo.left(), geo.top(), geo.right(), geo.bottom()),
+                    (self.width(), self.height()),
+                    overlays,
+                    saved_pos=self._saved_pos,
+                    coexist_mode=self._coexist_mode,
+                )
+                self.move(x, y)
+        conflict_hwnds = [o.hwnd for o in overlays if o.is_known_conflict]
+        apply_non_competing_zorder(
+            int(self.winId()),
+            conflict_hwnds=conflict_hwnds,
+            coexist_mode=self._coexist_mode,
+        )
 
     def mouseDoubleClickEvent(self, event: QMouseEvent | None) -> None:
         self.restore_hud_requested.emit()

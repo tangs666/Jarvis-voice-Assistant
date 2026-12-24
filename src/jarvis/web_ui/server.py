@@ -596,6 +596,21 @@ class JarvisWebServer:
                 cfg.gui_agent.browser_mode = str(gui_agent["browser_mode"])  # type: ignore[assignment]
             if gui_agent.get("emergency_stop_hotkey"):
                 cfg.gui_agent.emergency_stop_hotkey = str(gui_agent["emergency_stop_hotkey"]).strip()
+            if gui_agent.get("toggle_ui_hotkey"):
+                cfg.gui_agent.toggle_ui_hotkey = str(gui_agent["toggle_ui_hotkey"]).strip()
+            if "demo_test_mode" in gui_agent:
+                cfg.gui_agent.demo_test_mode = bool(gui_agent["demo_test_mode"])
+            if "coexist_overlay_mode" in gui_agent:
+                cfg.gui_agent.coexist_overlay_mode = bool(gui_agent["coexist_overlay_mode"])
+            if "orb_avoid_margin_px" in gui_agent:
+                try:
+                    cfg.gui_agent.orb_avoid_margin_px = max(40, min(400, int(gui_agent["orb_avoid_margin_px"])))
+                except (TypeError, ValueError):
+                    pass
+            if isinstance(gui_agent.get("known_conflict_overlays"), list):
+                cfg.gui_agent.known_conflict_overlays = [
+                    str(x).strip() for x in gui_agent["known_conflict_overlays"] if str(x).strip()
+                ]
             if "confirm_before_send" in gui_agent:
                 cfg.gui_agent.confirm_before_send = bool(gui_agent["confirm_before_send"])
             if "mouse_takeover_enabled" in gui_agent:

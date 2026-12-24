@@ -85,6 +85,13 @@ class ActionVerifier:
                     observed_summary=obs_summary,
                 )
             if not result.ok:
+                if result.needs_confirm:
+                    return VerificationResult(
+                        passed=True,
+                        reason="等待用户确认",
+                        should_retry=False,
+                        observed_summary=obs_summary,
+                    )
                 return VerificationResult(
                     passed=False,
                     reason=result.error or "草稿填入失败",

@@ -25,6 +25,7 @@ from jarvis.gui_agent.executor import (
 )
 from jarvis.gui_agent.models import ActionPlan, ActionType, GUIAction, PlatformNotSupportedError, StepExecutionResult, TaskRecord, TaskStatus
 from jarvis.gui_agent.narrator import GUINarrator, SlowProgressWatchdog
+from jarvis.gui_agent.overlay_coexist import OverlayTempHideGuard, scan_topmost_overlays
 from jarvis.gui_agent.planner import ActionPlanner
 from jarvis.gui_agent.safety import (
     AppWhitelistGuard,
@@ -33,6 +34,7 @@ from jarvis.gui_agent.safety import (
 )
 from jarvis.gui_agent.sensing import ScreenSensor
 from jarvis.gui_agent.verifier import ActionVerifier
+from jarvis.gui_agent.window_avoidance import SelfWindowAvoidanceController
 from jarvis.llm.base import LLMProvider
 from jarvis.os_control.browser_cdp import EdgeCDPController
 from jarvis.os_control.desktop import DesktopController
@@ -43,7 +45,7 @@ _PURE_PAUSE_RE = re.compile(r"^(?:停|停一下|先停一下|等一下|等等|�
 _RESUME_RE = re.compile(r"^(?:继续|你继续|你继续吧|恢复|接着做|继续执行)[吧啊。！!\s]*$")
 _SUPPLEMENT_RE = re.compile(r"(顺便|再帮我|还要|同时|顺带)")
 _REPLAY_QUERY_RE = re.compile(r"(刚才那几步|重放给我看|操作回放|回放一下|重放步骤)")
-_CONFIRM_YES_RE = re.compile(r"^(?:发送|发出去|确认发送|确认|允许|可以|好的|发吧|直接发|发过去|嗯发吧)[吧啊。！!]*$")
+_CONFIRM_YES_RE = re.compile(r"^(?:发送|发出去|确认发送|确认|允许|可以|好的|发吧|直接发|发过去|嗯发吧|临时隐藏|隐藏|隐藏它)[吧啊。！!]*$")
 _CONFIRM_NO_RE = re.compile(r"^(?:取消|不发|不要发|别发|算了|拒绝|不允许)[吧啊。！!]*$")
 _CLEAR_RE = re.compile(r"^(?:清空|清空输入框|删掉|全删|清掉)[吧啊。！!]*$")
 _READ_DRAFT_RE = re.compile(r"^(?:先念一遍|念一遍|读一下|读一遍|念给我听)[吧啊。！!]*$")
@@ -135,8 +137,15 @@ class GUITaskManager:
                 whitelist=self.whitelist,
                 emergency_stop=self.emergency_stop,
                 mouse_monitor=self.mouse_monitor,
+                known_conflict_overlays=list(g.known_conflict_overlays),
             )
 
+        self.overlay_hide_guard = OverlayTempHideGuard()
+        self.window_avoidance = SelfWindowAvoidanceController(
+            events=events,
+            margin_px=g.orb_avoid_margin_px,
+            demo_test_mode=g.demo_test_mode,
+        )
         self.planner = planner or ActionPlanner(
             llm=llm,
             default_browser_mode=g.browser_mode,
@@ -156,6 +165,7 @@ class GUITaskManager:
         self._correction_seq = 0
         self._pending_confirm_action: GUIAction | None = None
         self._pending_confirm_app: str = ""
+        self._pending_overlay_hide: tuple[int, str] | None = None
         self._approved_apps: set[str] = set()
         self._last_task_summary: str = ""
         self._running_flag = False
@@ -171,6 +181,10 @@ class GUITaskManager:
         if llm is not None:
             self.planner.llm = llm
         self.mouse_monitor.threshold_px = max(6, int(g.mouse_takeover_threshold_px))
+        self.window_avoidance.margin_px = max(40, int(g.orb_avoid_margin_px))
+        self.window_avoidance.demo_test_mode = bool(g.demo_test_mode)
+        if hasattr(self.executor, "known_conflict_overlays"):
+            self.executor.known_conflict_overlays = {p.strip().lower() for p in g.known_conflict_overlays if p.strip()}
 
     @property
     def is_running(self) -> bool:
@@ -321,6 +335,7 @@ class GUITaskManager:
                 return r.summary or "输入框已清空"
             if _CONFIRM_NO_RE.match(cleaned):
                 self._pending_confirm_action = None
+                self._pending_overlay_hide = None
                 self.chat.active_draft = None
                 self.narrator.announce_done("已取消操作")
                 return "已取消操作。"
@@ -360,6 +375,8 @@ class GUITaskManager:
 
     async def _execute_single_confirmed(self, action: GUIAction, *, token: CancellationToken | None = None) -> str:
         self.emergency_stop.reset()
+        hide_req = self._pending_overlay_hide
+        self._pending_overlay_hide = None
         ctx = ExecutionContext(
             token=token,
             browser_mode=self.config.gui_agent.browser_mode,
@@ -369,7 +386,14 @@ class GUITaskManager:
             on_speak=self.narrator.announce_progress,
         )
         self.narrator.announce_start("正在执行确认操作")
-        res = await self.executor.execute(action, ctx)
+        try:
+            if hide_req is not None:
+                self.overlay_hide_guard.hide_overlay(hide_req[0], hide_req[1])
+                await asyncio.sleep(0.12)
+            res = await self.executor.execute(action, ctx)
+        finally:
+            if hide_req is not None:
+                self.overlay_hide_guard.restore_all()
         if res.ok:
             msg = res.summary or "已执行完成"
             self.narrator.announce_done(msg)
@@ -440,6 +464,30 @@ class GUITaskManager:
 
         try:
             watchdog.start()
+            init_target_rect = None
+            screen_rect = None
+            occ_rects: list[tuple[int, int, int, int]] = []
+            try:
+                active_m = self.sensor.get_active_window_meta()
+                raw_rect = getattr(active_m, "rect", None) if active_m is not None else None
+                if isinstance(raw_rect, (tuple, list)) and len(raw_rect) == 4:
+                    init_target_rect = (int(raw_rect[0]), int(raw_rect[1]), int(raw_rect[2]), int(raw_rect[3]))
+                if not self.window_avoidance.demo_test_mode:
+                    overlays = scan_topmost_overlays(self.config.gui_agent.known_conflict_overlays)
+                    occ_rects = [o.rect for o in overlays if o.is_known_conflict]
+                    from jarvis.gui_agent.sensing.screen_sensor import get_monitors
+
+                    mons = get_monitors()
+                    if mons:
+                        m0 = next((m for m in mons if m.is_primary), mons[0])
+                        screen_rect = (m0.left, m0.top, m0.left + m0.width, m0.top + m0.height)
+            except Exception:
+                pass
+            self.window_avoidance.begin_task(
+                target_rect=init_target_rect,
+                screen_rect=screen_rect,
+                occupied_rects=occ_rects,
+            )
             self._remaining_steps = list(plan.steps)
             step_idx = 0
             last_output = ""
@@ -636,6 +684,11 @@ class GUITaskManager:
                         self._pending_confirm_action = action
                         if final_res.error.startswith("白名单拦截："):
                             self._pending_confirm_app = final_res.error.split("：", 1)[1].strip()
+                        if final_res.method_used == "overlay_occlusion_confirm":
+                            occ_h = int(final_res.data.get("occluding_hwnd") or 0)
+                            occ_p = str(final_res.data.get("occluding_process") or "")
+                            if occ_h:
+                                self._pending_overlay_hide = (occ_h, occ_p)
                     prompt = final_res.confirm_prompt or final_res.summary or "请确认是否继续？"
                     self.narrator.announce_high_risk_confirm(prompt)
                     return prompt
@@ -653,6 +706,8 @@ class GUITaskManager:
         finally:
             watchdog.stop()
             self.mouse_monitor.stop()
+            self.overlay_hide_guard.restore_all()
+            self.window_avoidance.end_task()
             self._running_flag = False
             self._active_token = None
             self._remaining_steps = []

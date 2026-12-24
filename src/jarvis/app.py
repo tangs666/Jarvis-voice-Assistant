@@ -7,6 +7,7 @@ import sys
 
 from jarvis import __codename__
 from jarvis.config import load_config
+from jarvis.core.events import Event, EventType
 from jarvis.core.orchestrator import JarvisOrchestrator
 from jarvis.gui_agent.env_check import run_startup_self_check
 from jarvis.gui_agent.sensing.screen_sensor import enable_dpi_awareness
@@ -40,6 +41,7 @@ def run_web_desktop(*, port: int = 8765, browser_only: bool = False) -> int:
         orchestrator.events.log("当前操作系统不支持桌面 GUI 自动操作，已降级为仅语音与联网问答模式。", "WARN")
 
     window_ref: list[object] = [None]
+    window_hidden = [False]
     force_quit = [False]
     tray_ref: list[Win32TrayIcon | None] = [None]
 
@@ -50,8 +52,34 @@ def run_web_desktop(*, port: int = 8765, browser_only: bool = False) -> int:
         try:
             win.show()  # type: ignore[attr-defined]
             win.restore()  # type: ignore[attr-defined]
+            window_hidden[0] = False
         except Exception:
             pass
+
+    def _hide_window() -> None:
+        win = window_ref[0]
+        if win is None:
+            return
+        try:
+            win.hide()  # type: ignore[attr-defined]
+            window_hidden[0] = True
+        except Exception:
+            pass
+
+    def _toggle_window() -> None:
+        if window_hidden[0]:
+            _show_window()
+        else:
+            _hide_window()
+
+    def _on_self_window_mode(event: Event) -> None:
+        mode_s = str(event.payload.get("mode", ""))
+        if mode_s == "hidden":
+            _hide_window()
+        elif mode_s == "restore":
+            _show_window()
+
+    unsub_self_mode = orchestrator.events.subscribe(EventType.GUI_SELF_WINDOW_MODE, _on_self_window_mode)
 
     def _quit_app() -> None:
         force_quit[0] = True
@@ -90,6 +118,8 @@ def run_web_desktop(*, port: int = 8765, browser_only: bool = False) -> int:
     )
     if config.ui.global_hotkey:
         hotkey_thread.add(config.ui.global_hotkey, _show_window)
+    if config.gui_agent.toggle_ui_hotkey:
+        hotkey_thread.add(config.gui_agent.toggle_ui_hotkey, _toggle_window)
     registered_hks = hotkey_thread.start()
     if registered_hks:
         orchestrator.events.log(f"全局热键已启用：{', '.join(registered_hks)}", "INFO")
@@ -138,6 +168,7 @@ def run_web_desktop(*, port: int = 8765, browser_only: bool = False) -> int:
     except (KeyboardInterrupt, EOFError):
         return 0
     finally:
+        unsub_self_mode()
         hotkey_thread.stop()
         if tray_ref[0] is not None:
             tray_ref[0].stop()
@@ -174,9 +205,6 @@ def run_qt_gui(*, start_mode: str | None = None) -> int:
     if not report.platform_supported:
         orchestrator.events.log("当前操作系统不支持桌面 GUI 自动操作，已降级为仅语音与联网问答模式。", "WARN")
 
-    if not report.platform_supported:
-        orchestrator.events.log("当前操作系统不支持桌面 GUI 自动操作，已降级为仅语音与联网问答模式。", "WARN")
-
     if config.gui_agent.startup_mode == "listen":
         orchestrator.recorder.wake_word_required = True
         orchestrator.set_listening(True)
@@ -203,6 +231,7 @@ def run_qt_gui(*, start_mode: str | None = None) -> int:
     try:
         return app.exec()
     finally:
+        unsub_self_mode()
         hotkey_thread.stop()
         orchestrator.stop()
 

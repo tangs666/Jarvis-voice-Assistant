@@ -14,6 +14,19 @@ gui_agent:
   browser_mode: daily
   # 急停热键（随时中止自动操作）
   emergency_stop_hotkey: Ctrl+Alt+Q
+  # 开关界面热键（可配置）
+  toggle_ui_hotkey: Ctrl+Alt+H
+  # 演示/测试模式：执行期间隐藏全部自身窗口，仅保留语音与日志截图
+  demo_test_mode: false
+  # 浮球避让目标区域的边距（px）
+  orb_avoid_margin_px: 120
+  # 与第三方悬浮工具共存模式（默认开启：更克制、默认停靠右侧中部/右下角、不占顶部、避免抢层）
+  coexist_overlay_mode: true
+  # 已知冲突悬浮窗进程名列表（仅检测与避让，绝不关闭或卸载）
+  known_conflict_overlays:
+    - fly-island.exe
+    - AntigravityAura.exe
+    - NVIDIA Overlay.exe
   # 鼠标移动接管检测
   mouse_takeover_enabled: true
   mouse_takeover_threshold_px: 24
@@ -59,6 +72,10 @@ ui:
   theme: stark_gold
   # 全局唤起热键
   global_hotkey: Ctrl+Shift+J
+  # 记忆的悬浮球位置 [x, y]（null 表示自动避让停靠）
+  orb_position: null
+  # 禁止弹系统气泡通知（所有提示仅走指令台与语音）
+  disable_system_notifications: true
 
 audio:
   continuous_listening: false

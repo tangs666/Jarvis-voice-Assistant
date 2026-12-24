@@ -23,10 +23,12 @@ from jarvis.gui_agent.executor.chat_adapter import ChatAdapter
 from jarvis.gui_agent.executor.file_adapter import FileDesktopAdapter
 from jarvis.gui_agent.executor.video_adapter import VideoAdapter
 from jarvis.gui_agent.models import ActionType, GUIAction, StepExecutionResult
+from jarvis.gui_agent.overlay_coexist import DEFAULT_KNOWN_CONFLICT_OVERLAYS, get_window_process_name
 from jarvis.gui_agent.safety import (
     AppWhitelistGuard,
     EmergencyStopController,
     MouseTakeoverMonitor,
+    is_chat_app_window,
     is_high_risk_action,
 )
 from jarvis.gui_agent.sensing.screen_sensor import ScreenSensor
@@ -69,6 +71,7 @@ class ActionExecutor:
         whitelist: AppWhitelistGuard,
         emergency_stop: EmergencyStopController,
         mouse_monitor: MouseTakeoverMonitor | None = None,
+        known_conflict_overlays: list[str] | tuple[str, ...] | None = None,
     ) -> None:
         self.desktop = desktop
         self.sensor = sensor
@@ -79,6 +82,12 @@ class ActionExecutor:
         self.whitelist = whitelist
         self.emergency_stop = emergency_stop
         self.mouse_monitor = mouse_monitor
+        self._last_occlusion: tuple[bool, int, str, str] = (False, 0, "", "")
+        self.known_conflict_overlays: set[str] = {
+            p.strip().lower()
+            for p in (known_conflict_overlays if known_conflict_overlays is not None else DEFAULT_KNOWN_CONFLICT_OVERLAYS)
+            if p.strip()
+        }
 
         if self.mouse_monitor is not None:
             self.desktop.on_programmatic_move = self.mouse_monitor.mark_programmatic_move
@@ -321,20 +330,20 @@ class ActionExecutor:
 
         return StepExecutionResult(ok=False, action=act.value, error=f"不支持的动作：{act.value}")
 
-    def is_point_occluded(self, x: int, y: int, expected_hwnd: int) -> tuple[bool, str]:
-        """Detect if another window (e.g. popup ad / modal) sits on top of the target click point."""
+    def inspect_point_occlusion(self, x: int, y: int, expected_hwnd: int) -> tuple[bool, int, str, str]:
+        """Return (occluded, root_hwnd, process_name, title) for the window covering (x, y)."""
         if sys.platform != "win32" or not expected_hwnd:
-            return False, ""
+            return False, 0, "", ""
         try:
             user32 = ctypes.windll.user32
             if not user32.IsWindow(int(expected_hwnd)):
-                return False, ""
+                return False, 0, "", ""
             pt = wintypes.POINT(int(x), int(y))
             user32.WindowFromPoint.restype = wintypes.HWND
             user32.GetAncestor.restype = wintypes.HWND
             h_pt = user32.WindowFromPoint(pt)
             if not h_pt:
-                return False, ""
+                return False, 0, "", ""
             root = int(user32.GetAncestor(h_pt, 2) or h_pt)  # GA_ROOT = 2
             if root and root != int(expected_hwnd):
                 length = user32.GetWindowTextLengthW(root)
@@ -342,38 +351,101 @@ class ActionExecutor:
                 if length > 0:
                     user32.GetWindowTextW(root, buf, length + 1)
                 other_title = buf.value.strip() or f"hwnd={root}"
-                return True, f"目标位置被窗口「{other_title}」遮挡，已取消点击"
+                other_proc = get_window_process_name(root)
+                return True, root, other_proc, other_title
         except Exception:
             pass
+        return False, 0, "", ""
+
+    def is_point_occluded(self, x: int, y: int, expected_hwnd: int) -> tuple[bool, str]:
+        """Detect if another window (e.g. popup ad / modal) sits on top of the target click point."""
+        occluded, root, proc, other_title = self.inspect_point_occlusion(x, y, expected_hwnd)
+        self._last_occlusion = (occluded, root, proc, other_title)
+        if occluded:
+            return True, f"目标位置被窗口「{other_title}」遮挡，已取消点击"
         return False, ""
+
+    def _check_click_occlusion(self, x: int, y: int, expected_hwnd: int) -> tuple[bool, int, str, str, str]:
+        self._last_occlusion = (False, 0, "", "")
+        occluded, occ_reason = self.is_point_occluded(x, y, expected_hwnd)
+        if not occluded:
+            return False, 0, "", "", ""
+        lo_occ, lo_hwnd, lo_proc, lo_title = self._last_occlusion
+        if lo_occ:
+            return True, lo_hwnd, lo_proc, lo_title, occ_reason
+        return True, 0, "", "", occ_reason
+
+    def _handle_occlusion_result(
+        self,
+        occ_hwnd: int,
+        occ_proc: str,
+        occ_title: str,
+        fallback_reason: str = "",
+    ) -> StepExecutionResult:
+        label = occ_proc or occ_title or f"hwnd={occ_hwnd}"
+        if occ_proc and occ_proc.lower() in self.known_conflict_overlays:
+            return StepExecutionResult(
+                ok=False,
+                action="click",
+                method_used="overlay_occlusion_confirm",
+                needs_confirm=True,
+                confirm_prompt=f"目标被 {occ_proc} 挡住了，要不要我临时隐藏它？",
+                confirm_options=["临时隐藏", "取消"],
+                error=f"浮窗遮挡：{occ_proc}",
+                data={
+                    "occluding_hwnd": occ_hwnd,
+                    "occluding_process": occ_proc,
+                    "occluding_title": occ_title,
+                },
+            )
+        return StepExecutionResult(
+            ok=False,
+            action="click",
+            method_used="occlusion_guard",
+            error=fallback_reason or f"目标位置被窗口「{occ_title or label}」遮挡，已取消点击",
+        )
 
     async def _exec_click(self, action: GUIAction, ctx: ExecutionContext) -> StepExecutionResult:
         by = (action.by or "auto").lower()
         val = action.value
         active_hwnd = 0
+        active_title = ""
+        active_proc = ""
         try:
-            active_hwnd = int(self.sensor.get_active_window_meta().hwnd or 0)
+            active_meta = self.sensor.get_active_window_meta()
+            active_hwnd = int(active_meta.hwnd or 0)
+            active_title = str(active_meta.title or "")
+            active_proc = str(active_meta.process or "")
         except Exception:
             active_hwnd = 0
 
-        # Priority 1: UIAutomation element by name (with popup occlusion guard!)
+        # Priority 1: UIAutomation element by name (with overlay/popup occlusion guard!)
         if by in ("auto", "uia", "text") and isinstance(val, str) and val.strip():
             el = self.sensor.find_uia_element(val.strip())
             if el is not None and el.rect is not None:
                 cx = (el.rect[0] + el.rect[2]) // 2
                 cy = (el.rect[1] + el.rect[3]) // 2
-                occluded, occ_reason = self.is_point_occluded(cx, cy, active_hwnd)
+                occluded, occ_hwnd, occ_proc, occ_title, occ_reason = self._check_click_occlusion(cx, cy, active_hwnd)
+                if occluded and occ_proc and occ_proc.lower() in self.known_conflict_overlays and not is_chat_app_window(active_title, active_proc):
+                    # Try scrolling target out from under the floating overlay first
+                    self.desktop.mouse_action("scroll", delta=-360)
+                    await cancellable_sleep(0.25, token=ctx.token)
+                    el2 = self.sensor.find_uia_element(val.strip())
+                    if el2 is not None and el2.rect is not None:
+                        cx = (el2.rect[0] + el2.rect[2]) // 2
+                        cy = (el2.rect[1] + el2.rect[3]) // 2
+                        occluded, occ_hwnd, occ_proc, occ_title, occ_reason = self._check_click_occlusion(cx, cy, active_hwnd)
                 if occluded:
-                    return StepExecutionResult(ok=False, action="click", method_used="occlusion_guard", error=occ_reason)
+                    return self._handle_occlusion_result(occ_hwnd, occ_proc, occ_title, occ_reason)
                 ok, msg = self.desktop.mouse_action("click", x=cx, y=cy)
                 return StepExecutionResult(ok=ok, action="click", method_used="uia_click", summary=f"已点击{val}" if ok else "", error="" if ok else msg)
 
         # Priority 2: Explicit coordinate click (multi-monitor virtual screen + occlusion guard)
         if by == "coord" and isinstance(val, (list, tuple)) and len(val) == 2:
             cx, cy = int(val[0]), int(val[1])
-            occluded, occ_reason = self.is_point_occluded(cx, cy, active_hwnd)
+            occluded, occ_hwnd, occ_proc, occ_title, occ_reason = self._check_click_occlusion(cx, cy, active_hwnd)
             if occluded:
-                return StepExecutionResult(ok=False, action="click", method_used="occlusion_guard", error=occ_reason)
+                return self._handle_occlusion_result(occ_hwnd, occ_proc, occ_title, occ_reason)
             ok, msg = self.desktop.mouse_action("click", x=cx, y=cy)
             return StepExecutionResult(ok=ok, action="click", method_used="coord_click", summary="已点击目标位置" if ok else "", error="" if ok else msg)
 
@@ -388,9 +460,9 @@ class ActionExecutor:
                 if q in str(ln.get("text", "")).lower():
                     cx = rect_base[0] + int(ln.get("x", 0)) + int(ln.get("w", 0)) // 2
                     cy = rect_base[1] + int(ln.get("y", 0)) + int(ln.get("h", 0)) // 2
-                    occluded, occ_reason = self.is_point_occluded(cx, cy, int(obs.active_window.hwnd or 0))
+                    occluded, occ_hwnd, occ_proc, occ_title, occ_reason = self._check_click_occlusion(cx, cy, int(obs.active_window.hwnd or 0))
                     if occluded:
-                        return StepExecutionResult(ok=False, action="click", method_used="occlusion_guard", error=occ_reason)
+                        return self._handle_occlusion_result(occ_hwnd, occ_proc, occ_title, occ_reason)
                     ok, msg = self.desktop.mouse_action("click", x=cx, y=cy)
                     return StepExecutionResult(ok=ok, action="click", method_used="ocr_click", summary=f"已点击{val}" if ok else "", error="" if ok else msg)
 

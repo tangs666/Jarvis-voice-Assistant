@@ -155,9 +155,19 @@ class JarvisHUDWindow(QMainWindow):
 
         self._build_ui()
 
+        saved_orb_pos = None
+        if orchestrator.config.ui.orb_position and len(orchestrator.config.ui.orb_position) == 2:
+            saved_orb_pos = (
+                int(orchestrator.config.ui.orb_position[0]),
+                int(orchestrator.config.ui.orb_position[1]),
+            )
+        self._saved_vis: tuple[bool, bool, bool] | None = None
         self.orb = FloatingOrbWidget(
             always_on_top=orchestrator.config.ui.always_on_top_orb,
             theme_id=self._theme_id,
+            coexist_mode=orchestrator.config.gui_agent.coexist_overlay_mode,
+            known_conflict_overlays=list(orchestrator.config.gui_agent.known_conflict_overlays),
+            saved_pos=saved_orb_pos,
         )
         self.orb.restore_hud_requested.connect(self.show_hud)
         self.orb.toggle_mic_requested.connect(self._toggle_mic)
@@ -646,6 +656,42 @@ class JarvisHUDWindow(QMainWindow):
 
         elif et == EventType.REMINDER_TRIGGERED:
             self.chat.add_system_notice(f"⏰ 提醒时间到：{p.get('message', '')}")
+
+        elif et == EventType.GUI_SELF_WINDOW_MODE:
+            self._apply_self_window_mode(p)
+
+    def _apply_self_window_mode(self, payload: dict[str, Any]) -> None:
+        mode = str(payload.get("mode", ""))
+        if mode == "hidden":
+            if self._saved_vis is None:
+                self._saved_vis = (self.isVisible(), self.orb.isVisible(), self.helmet.isVisible())
+            self.hide()
+            self.orb.hide()
+            self.helmet.hide()
+        elif mode == "collapsed_orb":
+            if self._saved_vis is None:
+                self._saved_vis = (self.isVisible(), self.orb.isVisible(), self.helmet.isVisible())
+            self.hide()
+            self.helmet.hide()
+            self.orb.show()
+            pos = payload.get("suggested_pos")
+            if isinstance(pos, (list, tuple)) and len(pos) == 2:
+                self.orb.move(int(pos[0]), int(pos[1]))
+        elif mode == "restore" and self._saved_vis is not None:
+            hud_vis, orb_vis, helmet_vis = self._saved_vis
+            self._saved_vis = None
+            if hud_vis:
+                self.show()
+            else:
+                self.hide()
+            if orb_vis:
+                self.orb.show()
+            else:
+                self.orb.hide()
+            if helmet_vis:
+                self.helmet.show()
+            else:
+                self.helmet.hide()
 
     def _begin_space_ptt(self) -> None:
         if not self._space_down or self._ptt_active:

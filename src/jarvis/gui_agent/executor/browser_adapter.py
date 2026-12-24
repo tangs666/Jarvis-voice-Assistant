@@ -274,8 +274,18 @@ class BrowserAdapter:
             "uia_named_count": 0,
         }
 
+        refocus_attempts = [0]
+        browser_proc_set = {"msedge.exe", "chrome.exe", "firefox.exe", "msedge", "chrome", "firefox"}
+
         def _page_ready() -> bool:
             active_now = self.sensor.get_active_window_meta()
+            proc_low = (active_now.process or "").strip().lower()
+            if proc_low and proc_low not in browser_proc_set and refocus_attempts[0] < 2:
+                bwin = self._find_daily_browser()
+                if bwin is not None:
+                    refocus_attempts[0] += 1
+                    self.desktop.focus_window(bwin.process or bwin.title)
+                    active_now = self.sensor.get_active_window_meta()
             cur_t = (active_now.title or "").strip()
             cur_t_low = cur_t.lower()
             real_win = _is_real_hwnd(int(active_now.hwnd or 0))

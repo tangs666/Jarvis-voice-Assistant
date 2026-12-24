@@ -111,6 +111,49 @@ class GlobalHotkeyManager(QObject):
         self._filter = None
 
 
+def probe_hotkey_conflicts(hotkey_specs: dict[str, str]) -> list[dict[str, object]]:
+    """Probe each configured hotkey for OS-level occupation WITHOUT leaving any hotkey registered."""
+    results: list[dict[str, object]] = []
+    if sys.platform != "win32":
+        for label, spec in hotkey_specs.items():
+            s = (spec or "").strip()
+            if not s:
+                continue
+            results.append({
+                "label": label,
+                "spec": s,
+                "available": False,
+                "message": f"{s} 在当前平台（{sys.platform}）不支持 Win32 全局热键注册",
+            })
+        return results
+
+    user32 = ctypes.windll.user32
+    test_id = 0x5F00
+    for idx, (label, spec) in enumerate(hotkey_specs.items()):
+        s = (spec or "").strip()
+        if not s:
+            continue
+        mods, vk = parse_hotkey(s)
+        hid = test_id + idx
+        ok = False
+        try:
+            if user32.RegisterHotKey(None, hid, mods | 0x4000, vk):
+                ok = True
+                user32.UnregisterHotKey(None, hid)
+            elif user32.RegisterHotKey(None, hid, mods, vk):
+                ok = True
+                user32.UnregisterHotKey(None, hid)
+        except Exception:
+            ok = False
+        results.append({
+            "label": label,
+            "spec": s,
+            "available": ok,
+            "message": "" if ok else f"{s} 快捷键已被其他程序占用，请换一个",
+        })
+    return results
+
+
 class Win32GlobalHotkeyThread:
     """Framework-agnostic Win32 global hotkey listener running in its own message-loop thread.
 
@@ -126,6 +169,7 @@ class Win32GlobalHotkeyThread:
         self._thread_id: int = 0
         self._ready = threading.Event()
         self._registered_ids: set[int] = set()
+        self._failed_specs: list[str] = []
         self._running = False
         self._on_warning = on_warning
         self.last_warning: str = ""
@@ -142,6 +186,11 @@ class Win32GlobalHotkeyThread:
     def registered_specs(self) -> list[str]:
         with self._lock:
             return [self._specs[hid][0] for hid in self._registered_ids if hid in self._specs]
+
+    @property
+    def failed_specs(self) -> list[str]:
+        with self._lock:
+            return list(self._failed_specs)
 
     def _emit_warning(self, message: str) -> None:
         self.last_warning = message
@@ -167,7 +216,12 @@ class Win32GlobalHotkeyThread:
         self._thread.start()
         self._ready.wait(timeout=timeout)
         registered = self.registered_specs
-        if self._specs and not registered:
+        failed = self.failed_specs
+        if failed:
+            msgs = [f"{spec} 快捷键已被其他程序占用，请换一个" for spec in failed]
+            for msg in msgs:
+                self._emit_warning(msg)
+        elif self._specs and not registered:
             self._emit_warning("全局热键注册失败（可能与其他软件热键冲突），请在设置中更换热键或使用界面急停按钮。")
         return registered
 
@@ -188,6 +242,7 @@ class Win32GlobalHotkeyThread:
         self._thread_id = 0
         with self._lock:
             self._registered_ids.clear()
+            self._failed_specs.clear()
 
     def _run_loop(self) -> None:
         user32 = ctypes.windll.user32
@@ -201,18 +256,22 @@ class Win32GlobalHotkeyThread:
             specs = list(self._specs.items())
 
         reg_ok: set[int] = set()
-        for hid, (_spec, mods, vk, _cb) in specs:
+        failed: list[str] = []
+        for hid, (spec_name, mods, vk, _cb) in specs:
             try:
                 # 0x4000 = MOD_NOREPEAT to avoid repeated emergency-stop firing while key held
                 if user32.RegisterHotKey(None, hid, mods | 0x4000, vk):
                     reg_ok.add(hid)
                 elif user32.RegisterHotKey(None, hid, mods, vk):
                     reg_ok.add(hid)
+                else:
+                    failed.append(spec_name)
             except Exception:
-                pass
+                failed.append(spec_name)
 
         with self._lock:
             self._registered_ids = reg_ok
+            self._failed_specs = failed
         self._ready.set()
 
         try:
