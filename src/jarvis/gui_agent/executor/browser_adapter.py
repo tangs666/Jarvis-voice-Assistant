@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import re
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
+
+from PIL import Image
 
 from jarvis.core.cancellation import CancellationToken
 from jarvis.gui_agent.executor._wait import (
@@ -18,7 +23,11 @@ from jarvis.gui_agent.executor._wait import (
     wait_for_condition,
 )
 from jarvis.gui_agent.models import StepExecutionResult
-from jarvis.gui_agent.sensing.screen_sensor import ScreenSensor
+from jarvis.gui_agent.sensing.screen_sensor import (
+    ScreenSensor,
+    is_viewport_non_blank,
+    read_browser_address_url,
+)
 from jarvis.os_control.browser_cdp import EdgeCDPController, _find_edge_exe, resolve_browser_target
 from jarvis.os_control.windows import resolve_app_executable
 from jarvis.os_control.desktop import (
@@ -239,28 +248,146 @@ class BrowserAdapter:
                 elif prev_formats:
                     _win32_restore_clipboard_formats(prev_formats)
 
+        def _is_real_hwnd(hwnd: int) -> bool:
+            if sys.platform != "win32" or not hwnd:
+                return False
+            try:
+                return bool(ctypes.windll.user32.IsWindow(int(hwnd)))
+            except Exception:
+                return False
+
+        parsed_exp = urlparse(url)
+        raw_host = parsed_exp.netloc.lower()
+        for sub_prefix in ("www.", "search.", "s.", "m.", "so."):
+            if raw_host.startswith(sub_prefix):
+                raw_host = raw_host[len(sub_prefix) :]
+        expected_host = raw_host
+        host_stem = expected_host.split(".")[0] if expected_host else ""
         q_hint = (search_query or "").strip().lower()
+        last_checks: dict[str, Any] = {
+            "url_ok": False,
+            "title_ok": False,
+            "content_ok": False,
+            "observed_url": "",
+            "observed_title": "",
+            "non_bg_ratio": 0.0,
+            "uia_named_count": 0,
+        }
 
         def _page_ready() -> bool:
-            cur_t = (self.sensor.get_active_window_meta().title or "").strip()
-            if not cur_t or cur_t.lower() in ("about:blank", "新标签页", "loading", "加载中..."):
-                return False
-            if q_hint and q_hint in cur_t.lower():
-                return True
-            return bool(cur_t != initial_title)
+            active_now = self.sensor.get_active_window_meta()
+            cur_t = (active_now.title or "").strip()
+            cur_t_low = cur_t.lower()
+            real_win = _is_real_hwnd(int(active_now.hwnd or 0))
 
-        wait_budget = 4.5 if cold_launched else (2.0 if not search_query else 3.0)
-        await wait_for_condition(_page_ready, timeout_s=wait_budget, interval_s=0.25, token=token)
+            # 1) URL condition
+            obs_url = ""
+            if real_win:
+                obs_url = read_browser_address_url(int(active_now.hwnd or 0))
+            if obs_url:
+                obs_url_low = unquote(obs_url).lower()
+                url_ok = (expected_host in obs_url_low) if expected_host else bool(obs_url_low.startswith(("http://", "https://")))
+            elif real_win:
+                url_ok = bool((expected_host and expected_host in cur_t_low) or (host_stem and host_stem in cur_t_low))
+            else:
+                url_ok = url.startswith(("http://", "https://"))
+
+            # 2) Title condition
+            bad_titles = ("about:blank", "新标签页", "loading", "加载中...", "加载中", "无标题")
+            title_ok = bool(
+                cur_t
+                and cur_t_low not in bad_titles
+                and (
+                    cold_launched
+                    or cur_t != initial_title
+                    or (q_hint and q_hint in cur_t_low)
+                    or (host_stem and host_stem in cur_t_low)
+                )
+            )
+
+            # 3) Rendered non-blank content condition (prevents blank white page false success!)
+            non_bg_ratio = 0.0
+            uia_named_count = 0
+            raw_img = None
+            try:
+                raw_img = self.sensor.capture_screen_pil(region=active_now.rect)
+            except Exception:
+                raw_img = None
+
+            if isinstance(raw_img, Image.Image):
+                non_blank, non_bg_ratio = is_viewport_non_blank(raw_img)
+                if real_win:
+                    try:
+                        ctrls = self.sensor.read_uia_controls(hwnd=int(active_now.hwnd or 0), max_controls=35, max_depth=4)
+                        uia_named_count = sum(1 for c in ctrls if (getattr(c, "name", "") or "").strip() and not getattr(c, "is_password", False))
+                    except Exception:
+                        uia_named_count = 0
+                    content_ok = non_blank and (non_bg_ratio >= 0.08 or uia_named_count >= 3)
+                else:
+                    content_ok = non_blank
+            else:
+                content_ok = not real_win
+
+            last_checks.update(
+                {
+                    "url_ok": url_ok,
+                    "title_ok": title_ok,
+                    "content_ok": content_ok,
+                    "observed_url": obs_url,
+                    "observed_title": cur_t,
+                    "non_bg_ratio": non_bg_ratio,
+                    "uia_named_count": uia_named_count,
+                }
+            )
+            return url_ok and title_ok and content_ok
+
+        ok_ready = await wait_for_condition(
+            _page_ready,
+            timeout_s=DEFAULT_WAIT_TIMEOUT_S,
+            interval_s=0.35,
+            token=token,
+        )
         if token is not None and token.is_cancelled:
             return StepExecutionResult(ok=False, action="open_url", paused=True, error="已暂停")
 
         active = self.sensor.get_active_window_meta()
+        if not ok_ready:
+            missing_parts = [
+                label
+                for key, label in (("url_ok", "URL"), ("title_ok", "标签标题"), ("content_ok", "非空白渲染内容"))
+                if not last_checks.get(key)
+            ]
+            shot = capture_timeout_screenshot(self.sensor, f"open_url_{host_stem or 'page'}")
+            suffix = f"（截图：{Path(shot).name}）" if shot else ""
+            return StepExecutionResult(
+                ok=False,
+                action="open_url",
+                method_used="daily_ctrl_l",
+                error=f"等待超时（{DEFAULT_WAIT_TIMEOUT_S:.1f}s）：页面未就绪，未满足 {'/'.join(missing_parts)}{suffix}",
+                data={
+                    "url": url,
+                    "observed_url": last_checks.get("observed_url", ""),
+                    "title": active.title,
+                    "checks": dict(last_checks),
+                    "screenshot_path": shot or "",
+                    "mode": "daily",
+                },
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            )
+
         return StepExecutionResult(
             ok=True,
             action="open_url",
             method_used="daily_ctrl_l",
             summary=f"已打开网页：{active.title or url}",
-            data={"url": url, "title": active.title, "query": search_query, "mode": "daily"},
+            data={
+                "url": url,
+                "observed_url": last_checks.get("observed_url", ""),
+                "title": active.title,
+                "query": search_query,
+                "checks": dict(last_checks),
+                "mode": "daily",
+            },
             latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
         )
 

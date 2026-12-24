@@ -239,6 +239,36 @@ def check_focused_is_password() -> bool:
     return False
 
 
+def read_browser_address_url(hwnd: int) -> str:
+    """Best-effort UIA read of the browser address bar URL (returns '' on non-real hwnd)."""
+    if sys.platform != "win32" or not hwnd:
+        return ""
+    try:
+        if not ctypes.windll.user32.IsWindow(int(hwnd)):
+            return ""
+    except Exception:
+        return ""
+    _, url_val = inspect_window_sensitive_hints(hwnd)
+    return (url_val or "").strip()
+
+
+def is_viewport_non_blank(img: Image.Image) -> tuple[bool, float]:
+    """Detect whether a captured browser viewport has rendered real visual content (not blank white/black)."""
+    if img is None:
+        return False, 0.0
+    w, h = img.size
+    if w < 16 or h < 16:
+        return False, 0.0
+    # Crop out top browser chrome (tab bar + address bar) when height allows
+    top_crop = min(110, int(h * 0.22)) if h > 240 else 0
+    body = img.crop((0, top_crop, w, h)).convert("RGB").resize((160, 90))
+    arr = np.asarray(body, dtype=np.float32)
+    std = float(np.std(arr))
+    med = np.median(arr, axis=(0, 1))
+    non_bg_ratio = float(np.mean(np.max(np.abs(arr - med), axis=-1) > 18.0))
+    return bool(std >= 12.0 or non_bg_ratio >= 0.06), round(non_bg_ratio, 4)
+
+
 def compute_region_pixel_diff(
     img_a: Image.Image | None,
     img_b: Image.Image | None,
