@@ -407,3 +407,65 @@ def test_screen_sensor_generic_uia_wrappers_trigger_ocr_fallback() -> None:
         blocked, reason = sensor.check_sensitive_input_context(active=tk_win)
     assert blocked is True
     assert "密码" in reason
+
+
+def test_case5_20s_timeout_distinguishes_slow_vs_blocked(tmp_path) -> None:
+    from jarvis.gui_agent.executor.browser_adapter import (
+        OPEN_URL_WAIT_TIMEOUT_S,
+        classify_load_timeout_reason,
+    )
+
+    assert OPEN_URL_WAIT_TIMEOUT_S == 20.0
+
+    cat_slow, detail_slow = classify_load_timeout_reason(
+        "https://www.douyin.com/search/vivo",
+        "douyin.com/search/vivo",
+        content_ok=False,
+    )
+    assert cat_slow == "页面慢"
+    assert "20秒" in detail_slow
+
+    cat_blk_url, _ = classify_load_timeout_reason(
+        "https://www.douyin.com/verify",
+        "安全验证",
+        content_ok=False,
+    )
+    assert cat_blk_url == "页面被拦"
+
+    cat_blk_ocr, _ = classify_load_timeout_reason(
+        "https://www.douyin.com/search/vivo",
+        "douyin.com/search/vivo",
+        ocr_texts=["请完成滑块验证"],
+        content_ok=False,
+    )
+    assert cat_blk_ocr == "页面被拦"
+
+    blank = Image.new("RGB", (640, 480), (255, 255, 255))
+    desktop = MagicMock()
+    desktop.list_windows.return_value = [
+        MagicMock(hwnd=111, title="douyin.com/search/vivo", process="msedge.exe", minimized=False, area=800000)
+    ]
+    desktop.focus_window.return_value = (True, "ok")
+    desktop.send_hotkey.return_value = (True, "ok")
+
+    for title, expected_cat in [("douyin.com/search/vivo", "页面慢"), ("安全验证 - 请登录", "页面被拦")]:
+        sensor = MagicMock()
+        sensor.screenshot_dir = tmp_path / "shots"
+        sensor.check_sensitive_block.return_value = (False, "")
+        sensor.get_active_window_meta.side_effect = [
+            WindowMeta(hwnd=111, title="新标签页", process="msedge.exe", rect=(0, 0, 640, 480)),
+            WindowMeta(hwnd=111, title=title, process="msedge.exe", rect=(0, 0, 640, 480)),
+            WindowMeta(hwnd=111, title=title, process="msedge.exe", rect=(0, 0, 640, 480)),
+            WindowMeta(hwnd=111, title=title, process="msedge.exe", rect=(0, 0, 640, 480)),
+        ]
+        sensor.capture_screen_pil.return_value = blank
+        adapter = BrowserAdapter(desktop, MagicMock(), sensor, default_mode="daily")
+        with (
+            patch("jarvis.gui_agent.executor.browser_adapter._win32_get_clipboard", return_value=""),
+            patch("jarvis.gui_agent.executor.browser_adapter._win32_set_clipboard", return_value=True),
+            patch("jarvis.gui_agent.executor.browser_adapter.DEFAULT_WAIT_TIMEOUT_S", 0.25),
+        ):
+            res = asyncio.run(adapter.open_url("抖音", search_query="vivo"))
+        assert res.ok is False
+        assert res.data["timeout_category"] == expected_cat
+        assert f"【{expected_cat}】" in res.error

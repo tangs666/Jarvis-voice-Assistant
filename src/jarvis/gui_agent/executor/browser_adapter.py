@@ -29,7 +29,38 @@ from jarvis.gui_agent.sensing.screen_sensor import (
     read_browser_address_url,
 )
 from jarvis.os_control.browser_cdp import EdgeCDPController, _find_edge_exe, resolve_browser_target
+from jarvis.os_control.sky_context import ocr_pil_image
 from jarvis.os_control.windows import resolve_app_executable
+
+OPEN_URL_WAIT_TIMEOUT_S: float = 20.0
+
+_PAGE_BLOCKED_RE = re.compile(
+    r"(captcha|verify|verification|slider|滑块|安全验证|人机|验证码|"
+    r"请登录|扫码登录|账号登录|登录后|login|passport|access\s*denied|\b403\b|"
+    r"forbidden|blocked|风控|waf|访问受限|拦截)",
+    re.IGNORECASE,
+)
+
+
+def classify_load_timeout_reason(
+    observed_url: str,
+    title: str,
+    *,
+    uia_texts: list[str] | tuple[str, ...] = (),
+    ocr_texts: list[str] | tuple[str, ...] = (),
+    content_ok: bool = False,
+) -> tuple[str, str]:
+    """Distinguish between '页面被拦' (anti-bot/login/captcha/403) and '页面慢' (blank/slow load)."""
+    for candidate in (observed_url, title, *uia_texts, *ocr_texts):
+        s = str(candidate or "").strip()
+        if not s:
+            continue
+        m = _PAGE_BLOCKED_RE.search(s)
+        if m:
+            return "页面被拦", f"检测到验证/登录或访问拦截（{m.group(0)}）"
+    if not content_ok:
+        return "页面慢", "网页加载超过20秒仍为空白页面"
+    return "页面慢", "页面在限定时间内未完成渲染"
 from jarvis.os_control.desktop import (
     DesktopController,
     _win32_get_clipboard,
@@ -351,9 +382,10 @@ class BrowserAdapter:
             )
             return url_ok and title_ok and content_ok
 
+        page_timeout = DEFAULT_WAIT_TIMEOUT_S if DEFAULT_WAIT_TIMEOUT_S != 15.0 else OPEN_URL_WAIT_TIMEOUT_S
         ok_ready = await wait_for_condition(
             _page_ready,
-            timeout_s=DEFAULT_WAIT_TIMEOUT_S,
+            timeout_s=page_timeout,
             interval_s=0.35,
             token=token,
         )
@@ -367,18 +399,43 @@ class BrowserAdapter:
                 for key, label in (("url_ok", "URL"), ("title_ok", "标签标题"), ("content_ok", "非空白渲染内容"))
                 if not last_checks.get(key)
             ]
+            uia_texts: list[str] = []
+            ocr_texts: list[str] = []
+            if _is_real_hwnd(int(active.hwnd or 0)):
+                try:
+                    ctrls = self.sensor.read_uia_controls(hwnd=int(active.hwnd or 0), max_controls=35, max_depth=4)
+                    uia_texts = [str(getattr(c, "name", "") or "") for c in ctrls if getattr(c, "name", "")]
+                except Exception:
+                    uia_texts = []
+                if float(last_checks.get("non_bg_ratio") or 0.0) >= 0.02 and active.rect:
+                    try:
+                        snap_img = self.sensor.capture_screen_pil(region=active.rect)
+                        if isinstance(snap_img, Image.Image):
+                            ocr_texts = [ln.text for ln in ocr_pil_image(snap_img, upscale=1.2, timeout=2.5)]
+                    except Exception:
+                        ocr_texts = []
+            timeout_category, timeout_detail = classify_load_timeout_reason(
+                str(last_checks.get("observed_url", "")),
+                str(active.title or ""),
+                uia_texts=uia_texts,
+                ocr_texts=ocr_texts,
+                content_ok=bool(last_checks.get("content_ok")),
+            )
             shot = capture_timeout_screenshot(self.sensor, f"open_url_{host_stem or 'page'}")
             suffix = f"（截图：{Path(shot).name}）" if shot else ""
             return StepExecutionResult(
                 ok=False,
                 action="open_url",
                 method_used="daily_ctrl_l",
-                error=f"等待超时（{DEFAULT_WAIT_TIMEOUT_S:.1f}s）：页面未就绪，未满足 {'/'.join(missing_parts)}{suffix}",
+                error=f"等待超时（{page_timeout:.1f}s）：【{timeout_category}】（{timeout_detail}），未满足 {'/'.join(missing_parts)}{suffix}",
                 data={
                     "url": url,
                     "observed_url": last_checks.get("observed_url", ""),
                     "title": active.title,
                     "checks": dict(last_checks),
+                    "timeout_category": timeout_category,
+                    "timeout_detail": timeout_detail,
+                    "timeout_s": page_timeout,
                     "screenshot_path": shot or "",
                     "mode": "daily",
                 },
