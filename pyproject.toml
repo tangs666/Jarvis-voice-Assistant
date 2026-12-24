@@ -34,6 +34,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+ui-v2 = [
+    "PySide6>=6.7",
+]
 gui-ocr = [
     "paddleocr>=2.7",
     "pytesseract>=0.3.10",

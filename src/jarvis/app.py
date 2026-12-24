@@ -238,6 +238,10 @@ def run_qt_gui(*, start_mode: str | None = None) -> int:
 
 def main() -> int:
     args = sys.argv[1:]
+    if "--v2" in args:
+        from jarvis.ui_v2.manager import run_pyside6_ui
+
+        return run_pyside6_ui()
     if "--qt" in args:
         return run_qt_gui(start_mode="hud")
     if "--helmet" in args:

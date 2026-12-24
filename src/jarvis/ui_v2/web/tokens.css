@@ -1,0 +1,99 @@
+/* Jarvis UI v2 Design Tokens (100% Offline, Zero CDN) */
+:root {
+  --bg-base: #0A0B0F;
+  --panel-bg: rgba(20, 22, 28, 0.88);
+  --panel-bg-solid: #14161C;
+  --panel-blur: 24px;
+  --text-primary: #E8EAED;
+  --text-muted: #9AA0AC;
+  --orb-label: #C8CCD6;
+  --divider: rgba(255, 255, 255, 0.08);
+  --inner-glow: rgba(255, 255, 255, 0.12);
+
+  /* Single accent (purple default; cyan selectable via data-accent="cyan") */
+  --accent: #7C5CFF;
+  --accent-soft: rgba(124, 92, 255, 0.16);
+  --accent-border: rgba(124, 92, 255, 0.45);
+
+  /* Low-saturation status palette */
+  --st-idle: #9AA0AC;
+  --st-listening: #3FD6C4;
+  --st-thinking: #7C5CFF;
+  --st-speaking: #5FD8F0;
+  --st-confirm: #FFB020;
+  --st-error: #FF5C5C;
+
+  /* Orb shader palette (hue locked 240°-285°, cyan <=15%) */
+  --orb-purple: #8B5CF6;
+  --orb-blue: #3F6BFF;
+  --orb-cyan: #5FD8F0;
+  --orb-pink: #C084FC;
+  --orb-core: #EAFBFF;
+  --orb-rim: #CFF6FF;
+
+  --font-sans: "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
+
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-15: 15px;
+  --fs-20: 20px;
+  --fs-28: 28px;
+
+  --pad-card: 16px;
+  --gap-block: 12px;
+  --r-card: 18px;
+  --r-pill: 9999px;
+  --r-btn: 10px;
+  --shadow-card: 0 8px 32px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-accent="cyan"] {
+  --accent: #3FD6C4;
+  --accent-soft: rgba(63, 214, 196, 0.16);
+  --accent-border: rgba(63, 214, 196, 0.45);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+/* Material Trio: Glass blur + 1px inner luminous edge + 2.6% noise overlay */
+.glass-card {
+  position: relative;
+  background: var(--panel-bg);
+  backdrop-filter: blur(var(--panel-blur));
+  -webkit-backdrop-filter: blur(var(--panel-blur));
+  border: 1px solid var(--divider);
+  box-shadow: var(--shadow-card), inset 0 1px 0 var(--inner-glow);
+  border-radius: var(--r-card);
+  overflow: hidden;
+}
+
+.glass-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.026;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  z-index: 0;
+}
+
+.glass-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+.low-spec .glass-card {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--panel-bg-solid);
+}
+
+.low-spec .glass-card::before {
+  display: none;
+}

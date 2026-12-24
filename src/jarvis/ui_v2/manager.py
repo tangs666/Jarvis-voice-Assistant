@@ -1,0 +1,294 @@
+"""JarvisV2UIManager: coordinates the 3 decoupled PySide6 windows & EventBus JSON translation."""
+
+from __future__ import annotations
+
+import sys
+from typing import Any
+
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWebEngineCore import QWebEngineProfile
+from PySide6.QtWidgets import QApplication
+
+from jarvis.config import AppConfig
+from jarvis.core.events import Event, EventBus, EventType
+from jarvis.ui_v2.bridge import (
+    build_action_point_payload,
+    build_confirm_request_payload,
+    build_plan_update_payload,
+    build_speak_payload,
+    build_state_change_payload,
+    build_volume_payload,
+    create_qt_bridge_class,
+    map_jarvis_state_to_ui,
+)
+from jarvis.ui_v2.console_window import ConsoleWindow
+from jarvis.ui_v2.orb_window import OrbWindow
+from jarvis.ui_v2.overlay_window import ConfirmCardWindow, OverlayWindow
+
+
+class _QtBusRelay(QObject):
+    """Thread-safe signal relay from EventBus background threads to the Qt UI thread."""
+
+    busEvent = Signal(object)
+
+
+class JarvisV2UIManager:
+    """Strictly decoupled PySide6 3-layer UI manager sharing ONE QWebEngineProfile."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        events: EventBus,
+        *,
+        orchestrator: Any = None,
+        show_on_init: bool = True,
+    ) -> None:
+        self.config = config
+        self.events = events
+        self.orchestrator = orchestrator
+
+        # ONE shared WebEngineProfile for both OrbWindow and ConsoleWindow (minimizes memory!)
+        self.profile = QWebEngineProfile("jarvis_v2_shared")
+        self.profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
+        self.profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.NoPersistentCookies)
+
+        bridge_cls = create_qt_bridge_class()
+        self.bridge = bridge_cls(
+            on_send_command=self._on_send_command,
+            on_toggle_listen=self._on_toggle_listen,
+            on_pause_task=self._on_pause_task,
+            on_resolve_confirm=self._on_resolve_confirm,
+            on_toggle_console=self.toggle_console,
+            on_save_orb_position=self._on_save_orb_position,
+            on_set_low_spec=self._on_set_low_spec,
+        )
+
+        saved_pos = None
+        if config.ui.orb_position and len(config.ui.orb_position) == 2:
+            saved_pos = (int(config.ui.orb_position[0]), int(config.ui.orb_position[1]))
+
+        self.orb = OrbWindow(
+            profile=self.profile,
+            bridge=self.bridge,
+            coexist_mode=config.gui_agent.coexist_overlay_mode,
+            known_conflict_overlays=list(config.gui_agent.known_conflict_overlays),
+            saved_pos=saved_pos,
+            on_single_click=self._on_toggle_listen,
+            on_double_click=self.toggle_console,
+            on_long_press=self._on_pause_task,
+            on_position_changed=self._on_save_orb_position,
+        )
+        self.console = ConsoleWindow(profile=self.profile, bridge=self.bridge)
+        self.overlay = OverlayWindow()
+        self.confirm_card = ConfirmCardWindow(on_choice=self._on_resolve_confirm)
+
+        self._saved_vis: tuple[bool, bool, bool] | None = None
+        self._relay = _QtBusRelay()
+        self._relay.busEvent.connect(self._handle_bus_event, Qt.ConnectionType.QueuedConnection)
+        self._unsub = self.events.subscribe(None, self._relay.busEvent.emit)
+
+        if show_on_init:
+            self.orb.show()
+            self.overlay.show()
+
+    def dispatch_state(self, state_name: str, *, detail: str = "") -> str:
+        ui_state = map_jarvis_state_to_ui(state_name)
+        self.bridge.emit_json("state_change", build_state_change_payload(ui_state, detail=detail))
+        return ui_state
+
+    def toggle_console(self) -> None:
+        if self.console.isVisible():
+            self.console.hide()
+        else:
+            self.console.position_beside_orb(self.orb.pos(), self.orb.width())
+            self.console.show()
+
+    def _on_send_command(self, text: str) -> None:
+        if self.orchestrator is not None:
+            try:
+                self.orchestrator.submit_text(text)
+            except Exception:
+                pass
+
+    def _on_toggle_listen(self) -> None:
+        if self.orchestrator is not None:
+            try:
+                self.orchestrator.set_listening(not self.orchestrator.recorder.is_listening)
+            except Exception:
+                pass
+
+    def _on_pause_task(self) -> None:
+        if self.orchestrator is not None:
+            try:
+                self.orchestrator.gui_agent.pause("已暂停")
+            except Exception:
+                pass
+        self.dispatch_state("confirm", detail="已暂停")
+
+    def _on_resolve_confirm(self, choice: str) -> None:
+        if self.orchestrator is not None:
+            try:
+                self.orchestrator.submit_text(choice)
+            except Exception:
+                pass
+
+    def _on_save_orb_position(self, x: int, y: int) -> None:
+        self.config.ui.orb_position = [int(x), int(y)]
+
+    def _on_set_low_spec(self, enabled: bool) -> None:
+        flag = "true" if enabled else "false"
+        try:
+            self.console.web_view.page().runJavaScript(f"document.documentElement.classList.toggle('low-spec', {flag});")
+        except Exception:
+            pass
+
+    def _handle_bus_event(self, event: Event) -> None:
+        try:
+            et = event.type
+            p = event.payload or {}
+
+            if et == EventType.STATE_CHANGED:
+                self.dispatch_state(str(p.get("state", "IDLE")), detail=str(p.get("detail", "")))
+
+            elif et == EventType.AUDIO_LEVEL:
+                rms = float(p.get("level", 0.0))
+                bands = p.get("spectrum") if isinstance(p.get("spectrum"), list) else None
+                src = str(p.get("source", "mic"))
+                self.bridge.emit_json("volume", build_volume_payload(rms, source=src, bands=bands))
+
+            elif et == EventType.GUI_TASK_STARTED:
+                goal = str(p.get("goal", ""))
+                self.bridge.emit_json("plan_update", build_plan_update_payload(goal, [{"text": goal, "status": "active"}]))
+
+            elif et == EventType.GUI_STEP_PROGRESS:
+                act = p.get("action") or {}
+                label = str(act.get("target") or act.get("action") or "执行步骤")
+                self.bridge.emit_json(
+                    "plan_update",
+                    build_plan_update_payload("", [{"text": label, "status": "active"}], current_index=int(p.get("step_index", 0))),
+                )
+                if isinstance(act.get("value"), (list, tuple)) and len(act["value"]) == 2:
+                    ap = build_action_point_payload(int(act["value"][0]) - 22, int(act["value"][1]) - 22, 44, 44, label=label)
+                    self.bridge.emit_json("action_point", ap)
+                    self.overlay.set_action_point(ap["x"], ap["y"], ap["w"], ap["h"], label=ap["label"], visible=True)
+
+            elif et == EventType.GUI_STEP_DONE:
+                ok = bool(p.get("ok", True))
+                self.overlay.set_action_point(0, 0, visible=False)
+                self.bridge.emit_json(
+                    "plan_update",
+                    build_plan_update_payload("", [{"text": str(p.get("summary", "")), "status": "done" if ok else "failed"}]),
+                )
+
+            elif et == EventType.GUI_TASK_COMPLETED:
+                self.overlay.set_action_point(0, 0, visible=False)
+                summary = str(p.get("summary", ""))
+                if summary:
+                    self.bridge.emit_json("speak", build_speak_payload(summary))
+                    self.overlay.set_caption(summary)
+                self.dispatch_state("idle")
+
+            elif et == EventType.GUI_TASK_PAUSED:
+                self.overlay.set_action_point(0, 0, visible=False)
+                reason = str(p.get("reason", "已暂停"))
+                self.bridge.emit_json("speak", build_speak_payload(reason))
+                self.overlay.set_caption(reason)
+                self.dispatch_state("confirm", detail=reason)
+
+            elif et == EventType.ACTION_CONFIRM_REQUEST:
+                q = str(p.get("question") or p.get("prompt") or "确认执行吗？")
+                opts = p.get("options") if isinstance(p.get("options"), list) else ["确认", "取消"]
+                anchor = p.get("anchor_rect")
+                self.bridge.emit_json("confirm_request", build_confirm_request_payload(q, opts, anchor_rect=anchor))
+                self.confirm_card.show_confirm(q, opts, anchor_rect=anchor)
+
+            elif et == EventType.ERROR:
+                msg = str(p.get("message", "出错"))
+                self.dispatch_state("error", detail=msg)
+
+            elif et == EventType.GUI_SELF_WINDOW_MODE:
+                self._apply_self_window_mode(p)
+        except Exception:
+            # Strict decoupling: UI exceptions NEVER disrupt voice or GUI task execution!
+            pass
+
+    def _apply_self_window_mode(self, payload: dict[str, Any]) -> None:
+        mode = str(payload.get("mode", ""))
+        if mode == "hidden":
+            if self._saved_vis is None:
+                self._saved_vis = (self.orb.isVisible(), self.console.isVisible(), self.overlay.isVisible())
+            self.orb.hide()
+            self.console.hide()
+            self.overlay.hide()
+            self.confirm_card.hide()
+        elif mode == "collapsed_orb":
+            if self._saved_vis is None:
+                self._saved_vis = (self.orb.isVisible(), self.console.isVisible(), self.overlay.isVisible())
+            self.console.hide()
+            self.orb.show()
+            pos = payload.get("suggested_pos")
+            if isinstance(pos, (list, tuple)) and len(pos) == 2:
+                self.orb.move(int(pos[0]), int(pos[1]))
+            self.orb.yield_zorder()
+        elif mode == "restore" and self._saved_vis is not None:
+            orb_v, con_v, ov_v = self._saved_vis
+            self._saved_vis = None
+            if orb_v:
+                self.orb.show()
+            else:
+                self.orb.hide()
+            if con_v:
+                self.console.show()
+            else:
+                self.console.hide()
+            if ov_v:
+                self.overlay.show()
+            else:
+                self.overlay.hide()
+
+    def close(self) -> None:
+        try:
+            self._unsub()
+        except Exception:
+            pass
+        for win in (self.confirm_card, self.overlay, self.console, self.orb):
+            try:
+                win.close()
+            except Exception:
+                pass
+
+
+def run_pyside6_ui() -> int:
+    """Launch J.A.R.V.I.S. with the new PySide6 3-layer UI v2 skeleton (--v2)."""
+    from jarvis.config import load_config
+    from jarvis.core.orchestrator import JarvisOrchestrator
+    from jarvis.gui_agent.env_check import run_startup_self_check
+    from jarvis.gui_agent.sensing.screen_sensor import enable_dpi_awareness
+    from jarvis.os_control.hotkey import Win32GlobalHotkeyThread
+
+    enable_dpi_awareness()
+    config = load_config()
+    report = run_startup_self_check(config)
+    print(report.summary_line)
+    if not report.has_gui_session:
+        print("[错误] 当前没有桌面会话，无法执行GUI操作")
+        return 1
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    orchestrator = JarvisOrchestrator(config)
+    orchestrator.start()
+    orchestrator.events.log(report.summary_line, "INFO")
+
+    ui = JarvisV2UIManager(config, orchestrator.events, orchestrator=orchestrator, show_on_init=True)
+    hotkey_thread = Win32GlobalHotkeyThread(on_warning=lambda msg: orchestrator.events.log(msg, "WARN"))
+    hotkey_thread.add(config.gui_agent.emergency_stop_hotkey, lambda: orchestrator.gui_agent.pause("已暂停"))
+    if config.gui_agent.toggle_ui_hotkey:
+        hotkey_thread.add(config.gui_agent.toggle_ui_hotkey, ui.toggle_console)
+    hotkey_thread.start()
+
+    try:
+        return int(app.exec())
+    finally:
+        hotkey_thread.stop()
+        ui.close()
+        orchestrator.stop()
