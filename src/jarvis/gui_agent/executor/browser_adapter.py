@@ -332,7 +332,7 @@ class BrowserAdapter:
                         uia_named_count = sum(1 for c in ctrls if (getattr(c, "name", "") or "").strip() and not getattr(c, "is_password", False))
                     except Exception:
                         uia_named_count = 0
-                    content_ok = non_blank and (non_bg_ratio >= 0.08 or uia_named_count >= 3)
+                    content_ok = bool(non_blank and non_bg_ratio >= 0.08)
                 else:
                     content_ok = non_blank
             else:

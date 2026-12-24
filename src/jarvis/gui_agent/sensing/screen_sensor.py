@@ -263,9 +263,15 @@ def is_viewport_non_blank(img: Image.Image) -> tuple[bool, float]:
     w, h = img.size
     if w < 16 or h < 16:
         return False, 0.0
-    # Crop out top browser chrome (tab bar + address bar) when height allows
-    top_crop = min(110, int(h * 0.22)) if h > 240 else 0
-    body = img.crop((0, top_crop, w, h)).convert("RGB").resize((160, 90))
+    # DPI-safe interior body crop: excludes browser tab/address bar, top-center dynamic island, and taskbar
+    left_crop = int(w * 0.08) if w > 320 else 0
+    right_crop = int(w * 0.92) if w > 320 else w
+    if h > 240:
+        top_crop = min(h - 20, max(140, int(h * 0.22)))
+        bottom_crop = max(top_crop + 16, int(h * 0.90))
+    else:
+        top_crop, bottom_crop = 0, h
+    body = img.crop((left_crop, top_crop, right_crop, bottom_crop)).convert("RGB").resize((160, 90))
     arr = np.asarray(body, dtype=np.float32)
     std = float(np.std(arr))
     med = np.median(arr, axis=(0, 1))

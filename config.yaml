@@ -25,6 +25,7 @@ gui_agent:
   # 已知冲突悬浮窗进程名列表（仅检测与避让，绝不关闭或卸载）
   known_conflict_overlays:
     - fly-island.exe
+    - focusd-island.exe
     - AntigravityAura.exe
     - NVIDIA Overlay.exe
   # 鼠标移动接管检测

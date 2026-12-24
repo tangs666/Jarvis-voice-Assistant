@@ -19,6 +19,7 @@ from typing import Any
 
 DEFAULT_KNOWN_CONFLICT_OVERLAYS: tuple[str, ...] = (
     "fly-island.exe",
+    "focusd-island.exe",
     "AntigravityAura.exe",
     "NVIDIA Overlay.exe",
 )
@@ -168,7 +169,7 @@ def scan_topmost_overlays(
 
             top = int(rect.top)
             bottom = int(rect.bottom)
-            occupies_top = top <= 80 and bottom <= 280
+            occupies_top = top <= 80 and bottom <= 520
             seen_hwnds.add(h)
             found.append(
                 OverlayWindowInfo(
@@ -237,8 +238,16 @@ def compute_safe_dock_position(
     right_middle -> bottom_right -> left_middle -> bottom_left -> top_right -> top_left.
     """
     sl, st, sr, sb = (int(v) for v in screen_rect)
+    screen_area = max(1, (sr - sl) * (sb - st))
     ow, oh = max(1, int(orb_size[0])), max(1, int(orb_size[1]))
-    occ_rects = [_extract_rect(o) for o in overlays]
+    # Ignore full-screen transparent overlay layers (>= 85% screen area) so they don't block all corners
+    occ_rects: list[tuple[int, int, int, int]] = []
+    for o in overlays:
+        r = _extract_rect(o)
+        r_area = max(0, r[2] - r[0]) * max(0, r[3] - r[1])
+        if r_area >= screen_area * 0.85:
+            continue
+        occ_rects.append(r)
     pad = 12 if coexist_mode else 0
 
     def _is_clear(x: int, y: int) -> bool:

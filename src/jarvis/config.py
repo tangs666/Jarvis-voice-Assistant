@@ -167,6 +167,7 @@ class GUIAgentConfig(BaseModel):
     known_conflict_overlays: list[str] = Field(
         default_factory=lambda: [
             "fly-island.exe",
+            "focusd-island.exe",
             "AntigravityAura.exe",
             "NVIDIA Overlay.exe",
         ]

@@ -47,7 +47,52 @@ def test_config_coexist_and_avoidance_defaults() -> None:
     assert g.orb_avoid_margin_px == 120
     assert g.toggle_ui_hotkey == "Ctrl+Alt+H"
     assert "fly-island.exe" in g.known_conflict_overlays
+    assert "focusd-island.exe" in g.known_conflict_overlays
     assert cfg.ui.disable_system_notifications is True
+
+
+def test_fullscreen_overlays_ignored_while_localized_overlays_avoided() -> None:
+    screen = (0, 0, 1920, 1080)
+    orb = (160, 160)
+    fullscreen_aura = OverlayWindowInfo(
+        hwnd=1, process="AntigravityAura.exe", title="AntigravityAuraOverlay",
+        rect=(0, 0, 1920, 1080), is_topmost=False, is_known_conflict=True, occupies_top_edge=False,
+    )
+    fullscreen_nv = OverlayWindowInfo(
+        hwnd=2, process="NVIDIA Overlay.exe", title="NVIDIA GeForce Overlay",
+        rect=(0, 0, 1920, 1080), is_topmost=False, is_known_conflict=True, occupies_top_edge=False,
+    )
+    focusd_top = OverlayWindowInfo(
+        hwnd=3, process="focusd-island.exe", title="fly-island",
+        rect=(445, 0, 1265, 460), is_topmost=True, is_known_conflict=True, occupies_top_edge=True,
+    )
+    piggy_br = OverlayWindowInfo(
+        hwnd=4, process="AntigravityAura.exe", title="AntigravityAuraPiggy",
+        rect=(1700, 820, 1890, 1000), is_topmost=False, is_known_conflict=True, occupies_top_edge=False,
+    )
+    x, y, slot = compute_safe_dock_position(screen, orb, [fullscreen_aura, fullscreen_nv, focusd_top, piggy_br])
+    assert slot == "right_middle"
+    assert not rects_intersect((x, y, x + orb[0], y + orb[1]), piggy_br.rect, margin=12)
+
+    # If right_middle is occupied too, bottom_right is ALSO blocked by piggy_br -> skips to left_middle
+    right_mid_blocker = (1700, 420, 1910, 620)
+    _x2, _y2, slot2 = compute_safe_dock_position(
+        screen, orb, [fullscreen_aura, fullscreen_nv, focusd_top, piggy_br, right_mid_blocker]
+    )
+    assert slot2 == "left_middle"
+
+
+def test_is_viewport_non_blank_ignores_high_dpi_chrome_and_top_island() -> None:
+    from jarvis.gui_agent.sensing.screen_sensor import is_viewport_non_blank
+
+    # Simulate 2560x1600 150%-DPI Edge blank white page with dark tab bar / focusd-island in top 140px
+    blank_with_chrome = Image.new("RGB", (2560, 1600), (255, 255, 255))
+    for y in range(0, 140):
+        for x in range(0, 2560, 4):
+            blank_with_chrome.putpixel((x, y), (30, 34, 42))
+    non_blank, ratio = is_viewport_non_blank(blank_with_chrome)
+    assert non_blank is False
+    assert ratio < 0.01
 
 
 def test_compute_safe_dock_position_avoids_top_and_occupied_edges() -> None:

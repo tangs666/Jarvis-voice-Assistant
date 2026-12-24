@@ -125,6 +125,7 @@ gui_agent:
   coexist_overlay_mode: true
   known_conflict_overlays:
     - fly-island.exe
+    - focusd-island.exe
     - AntigravityAura.exe
     - NVIDIA Overlay.exe
   mouse_takeover_enabled: true
