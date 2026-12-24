@@ -70,15 +70,27 @@ def test_ui_v2_static_hygiene_no_native_layout_widgets_and_zero_cdn() -> None:
         src = py_file.read_text(encoding="utf-8")
         assert not forbidden_qt.search(src), f"Forbidden native widget found in {py_file.name}"
 
-    required_assets = ("qwebchannel.js", "tokens.css", "orb_shell.html", "console.html")
+    required_assets = ("qwebchannel.js", "tokens.css", "orb_shell.html", "orb_shader.js", "console.html")
     for asset in required_assets:
         assert (WEB_DIR / asset).is_file(), f"Missing local offline asset: {asset}"
 
     cdn_re = re.compile(r"https?://(?!www\.w3\.org/2000/svg)", re.IGNORECASE)
     for web_file in WEB_DIR.iterdir():
-        if web_file.suffix in (".html", ".css"):
+        if web_file.suffix in (".html", ".css", ".js") and web_file.name != "qwebchannel.js":
             txt = web_file.read_text(encoding="utf-8")
             assert not cdn_re.search(txt), f"External CDN URL found in {web_file.name}"
+
+
+def test_orb_shader_stage5_structure() -> None:
+    shader_js = (WEB_DIR / "orb_shader.js").read_text(encoding="utf-8")
+    # Single WebGL context + 2 independent billboard streamer quads + low-spec + Canvas2D fallback
+    assert shader_js.count('getContext("webgl"') == 1
+    assert "quadTailRight" in shader_js
+    assert "quadTailBottom" in shader_js
+    assert "Canvas2DOrbRenderer" in shader_js
+    assert "lowSpec" in shader_js
+    for st in ("idle", "listening", "thinking", "speaking", "confirm", "error"):
+        assert f"{st}:" in shader_js
 
 
 def test_ui_v2_pyside6_three_layer_skeleton_subprocess() -> None:

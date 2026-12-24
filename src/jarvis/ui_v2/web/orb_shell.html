@@ -2,34 +2,36 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>Jarvis L1 Orb Shell (Stage 4 Skeleton)</title>
+  <title>Jarvis L1 Orb (Stage 5 WebGL 9-Element Shader)</title>
   <link rel="stylesheet" href="tokens.css" />
   <style>
     html, body {
-      width: 160px;
-      height: 160px;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
       overflow: hidden;
       background: transparent !important;
       user-select: none;
       font-family: var(--font-sans);
     }
+    body.bg-dark {
+      background: radial-gradient(circle at 46% 48%, #151A36 0%, #0B0D18 58%, #070810 100%) !important;
+    }
     .orb-root {
       position: relative;
       width: 160px;
       height: 160px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
       background: transparent;
     }
-    /* 2x supersampled internal canvas (320x320 -> displayed at 160x160) */
+    /* Internal 320x320 (2x supersampling) scaled cleanly to CSS size */
     #orb-canvas {
       position: absolute;
       left: 0;
       top: 0;
-      width: 160px;
-      height: 160px;
+      width: 100%;
+      height: 100%;
+      display: block;
       pointer-events: none;
     }
     /* Element ⑨: HTML/CSS status text (max 8 chars, #C8CCD6, 12px, letter-spacing 1px) */
@@ -37,15 +39,15 @@
       position: absolute;
       left: 0;
       right: 0;
-      bottom: 4px;
+      bottom: 6px;
       text-align: center;
-      font-size: var(--fs-12);
+      font-size: 12px;
       letter-spacing: 1px;
-      color: var(--orb-label);
+      color: #C8CCD6;
       opacity: 0;
       transition: opacity 200ms ease;
       pointer-events: none;
-      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.75);
+      text-shadow: 0 1px 8px rgba(0, 0, 0, 0.85);
       white-space: nowrap;
     }
     #orb-status.visible {
@@ -56,127 +58,81 @@
 </head>
 <body>
   <div class="orb-root" id="orb-root">
-    <!-- Stage 4 Skeleton placeholder: Stage 5 mounts the 9-element WebGL fragment shader here -->
     <canvas id="orb-canvas" width="320" height="320"></canvas>
     <div id="orb-status"></div>
   </div>
 
   <script src="qwebchannel.js"></script>
+  <script src="orb_shader.js"></script>
   <script>
     (function () {
+      const qs = new URLSearchParams(location.search);
+      const size = Math.max(48, Math.min(640, parseInt(qs.get("size") || "160", 10) || 160));
+      const rootEl = document.getElementById("orb-root");
       const canvas = document.getElementById("orb-canvas");
-      const ctx = canvas.getContext("2d");
       const statusEl = document.getElementById("orb-status");
 
-      const STATE_COLORS = {
-        idle: "#8B5CF6",
-        listening: "#3FD6C4",
-        thinking: "#8B5CF6",
-        speaking: "#5FD8F0",
-        confirm: "#FFB020",
-        error: "#FF5C5C"
-      };
-      const STATE_TEXT = {
-        idle: "",
-        listening: "我在听…",
-        thinking: "正在处理…",
-        speaking: "正在说…",
-        confirm: "等你确认",
-        error: "没做成"
-      };
-
-      let curState = "idle";
-      let targetRms = 0;
-      let rafId = null;
-
-      function drawSkeleton(now) {
-        ctx.clearRect(0, 0, 320, 320);
-        const cx = 160, cy = 148, r = 104; // ~78% square ratio shifted up for bottom text
-        const col = STATE_COLORS[curState] || STATE_COLORS.idle;
-        const pulse = 0.6 + 0.08 * Math.sin((now || 0) / 510);
-
-        // Soft outer glow (zero rectangular background)
-        const aura = ctx.createRadialGradient(cx, cy, r * 0.4, cx, cy, r * 1.42);
-        aura.addColorStop(0, col + "40");
-        aura.addColorStop(1, "rgba(0,0,0,0)");
-        ctx.fillStyle = aura;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.42, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Glass core placeholder
-        const core = ctx.createRadialGradient(cx - r * 0.2, cy - r * 0.2, r * 0.1, cx, cy, r);
-        core.addColorStop(0, "#1A1E2B");
-        core.addColorStop(0.75, "#0D0F18");
-        core.addColorStop(1, "#07080D");
-        ctx.fillStyle = core;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Outer rim outline (15% white-cyan)
-        ctx.strokeStyle = "rgba(207, 246, 255, 0.22)";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Center focal dot placeholder (offset -8%, -6%)
-        const fx = cx - r * 0.08, fy = cy - r * 0.06;
-        const glowR = r * (0.28 + targetRms * 0.18);
-        const fg = ctx.createRadialGradient(fx, fy, 2, fx, fy, glowR);
-        fg.addColorStop(0, "#EAFBFF");
-        fg.addColorStop(0.3, "#B9F2FF88");
-        fg.addColorStop(1, "rgba(0,0,0,0)");
-        ctx.fillStyle = fg;
-        ctx.beginPath();
-        ctx.arc(fx, fy, glowR, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.globalAlpha = pulse;
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 0.9, -Math.PI * 0.75, -Math.PI * 0.15);
-        ctx.stroke();
-        ctx.globalAlpha = 1;
+      rootEl.style.width = size + "px";
+      rootEl.style.height = size + "px";
+      if (qs.get("bg") === "dark") {
+        document.body.classList.add("bg-dark");
+      }
+      // Scale label proportionally when previewing at 320px (still 12px at real 160px!)
+      if (size !== 160) {
+        statusEl.style.fontSize = Math.round(12 * (size / 160)) + "px";
+        statusEl.style.bottom = Math.round(6 * (size / 160)) + "px";
       }
 
-      function applyState(state, label) {
-        curState = STATE_COLORS[state] ? state : "idle";
-        const txt = (typeof label === "string" && label.length > 0) ? label : (STATE_TEXT[curState] || "");
-        statusEl.textContent = txt.slice(0, 8);
-        statusEl.classList.toggle("visible", !!txt);
-        drawSkeleton(performance.now());
-      }
+      const engine = new window.JarvisOrbEngine(canvas, statusEl, {
+        lowSpec: qs.get("lowspec") === "1",
+        force2D: qs.get("fallback") === "2d"
+      });
 
       function handleEvent(type, rawJson) {
         let data = {};
         try { data = JSON.parse(rawJson || "{}"); } catch (_) { return; }
         if (type === "state_change") {
-          applyState(data.state || "idle", data.label);
+          engine.setState(data.state || "idle", data.label);
         } else if (type === "volume") {
-          targetRms = Math.max(0, Math.min(1, Number(data.rms || 0)));
-          drawSkeleton(performance.now());
+          engine.setRms(Number(data.rms || 0));
         }
       }
 
-      // Pause rAF when hidden so idle CPU stays near 0
+      // Pause rAF when hidden/occluded so idle CPU stays near 0
       document.addEventListener("visibilitychange", function () {
-        if (document.hidden && rafId !== null) {
-          cancelAnimationFrame(rafId);
-          rafId = null;
+        if (document.hidden) {
+          engine.pause();
+        } else if (qs.get("static") !== "1") {
+          engine.start();
         }
       });
 
-      drawSkeleton(0);
-
-      // Expose deterministic hook for Stage 4/5 smoke tests
       window.__JARVIS_ORB__ = {
-        applyState: applyState,
+        getRendererKind: function () { return engine.getRendererKind(); },
+        getState: function () { return engine.state; },
+        applyState: function (st, lbl) { engine.setState(st, lbl); },
+        setLowSpec: function (f) { engine.setLowSpec(f); },
         handleEvent: handleEvent,
-        getState: function () { return curState; }
+        renderAt: function (t, st, rms, opts) { engine.renderAt(t, st, rms, opts); },
+        pause: function () { engine.pause(); },
+        start: function () { engine.start(); }
       };
+
+      if (qs.get("static") === "1") {
+        engine.renderAt(
+          parseFloat(qs.get("t") || "3.2"),
+          qs.get("state") || "idle",
+          parseFloat(qs.get("rms") || "0.0"),
+          {
+            lowSpec: qs.get("lowspec") === "1",
+            maskCore: qs.get("maskcore") === "1",
+            hideLabel: qs.get("hidelabel") === "1"
+          }
+        );
+      } else {
+        engine.setState(qs.get("state") || "idle");
+        engine.start();
+      }
 
       if (typeof QWebChannel !== "undefined" && typeof qt !== "undefined" && qt.webChannelTransport) {
         new QWebChannel(qt.webChannelTransport, function (channel) {
