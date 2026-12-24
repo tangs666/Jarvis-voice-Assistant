@@ -151,6 +151,7 @@ def create_qt_bridge_class() -> type:
             on_toggle_console: Callable[[], Any] | None = None,
             on_save_orb_position: Callable[[int, int], Any] | None = None,
             on_set_low_spec: Callable[[bool], Any] | None = None,
+            on_set_mic_test: Callable[[bool], Any] | None = None,
             on_radial_action: Callable[[str], Any] | None = None,
             parent: QObject | None = None,
         ) -> None:
@@ -162,6 +163,7 @@ def create_qt_bridge_class() -> type:
             self._on_toggle_console = on_toggle_console
             self._on_save_orb_position = on_save_orb_position
             self._on_set_low_spec = on_set_low_spec
+            self._on_set_mic_test = on_set_mic_test
             self._on_radial_action = on_radial_action
             self.last_events: list[tuple[str, dict[str, Any]]] = []
 
@@ -212,6 +214,11 @@ def create_qt_bridge_class() -> type:
         def setLowSpecMode(self, enabled: bool) -> None:
             if self._on_set_low_spec is not None:
                 self._on_set_low_spec(bool(enabled))
+
+        @Slot(bool)
+        def setMicTestMode(self, enabled: bool) -> None:
+            if self._on_set_mic_test is not None:
+                self._on_set_mic_test(bool(enabled))
 
         @Slot(str)
         def triggerRadialAction(self, action_id: str) -> None:

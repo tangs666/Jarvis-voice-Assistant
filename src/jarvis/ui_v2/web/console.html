@@ -134,8 +134,32 @@
       opacity: 0.85;
       transition: height 60ms linear;
     }
+    .btn-row {
+      display: flex;
+      gap: 8px;
+    }
+    .btn-mic-test {
+      flex: 1;
+      height: 36px;
+      border-radius: var(--r-btn);
+      border: 1px solid var(--divider);
+      background: rgba(63, 214, 196, 0.08);
+      color: var(--text-primary);
+      font-size: var(--fs-13);
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .btn-mic-test.active {
+      border-color: rgba(63, 214, 196, 0.65);
+      background: rgba(63, 214, 196, 0.22);
+      color: #8CF3E8;
+    }
     .btn-pause {
-      width: 100%;
+      flex: 1;
       height: 36px;
       border-radius: var(--r-btn);
       border: 1px solid rgba(255, 176, 32, 0.35);
@@ -191,10 +215,16 @@
       <div class="waveform" id="waveform"></div>
     </div>
 
-    <button class="btn-pause" id="pause-btn">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></svg>
-      <span>暂停接管（Ctrl+Alt+Q）</span>
-    </button>
+    <div class="btn-row">
+      <button class="btn-mic-test" id="mic-test-btn" title="对着麦克风说话，实时观察悬浮球波纹与核心脉动">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+        <span id="mic-test-label">麦克风实时测试</span>
+      </button>
+      <button class="btn-pause" id="pause-btn">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></svg>
+        <span>暂停接管</span>
+      </button>
+    </div>
   </div>
 
   <script src="qwebchannel.js"></script>
@@ -208,6 +238,9 @@
       const inputEl = document.getElementById("cmd-input");
       const waveEl = document.getElementById("waveform");
       const pauseBtn = document.getElementById("pause-btn");
+      const micTestBtn = document.getElementById("mic-test-btn");
+      const micTestLabel = document.getElementById("mic-test-label");
+      let micTestActive = false;
 
       const ST_COLOR = {
         idle: "#9AA0AC", listening: "#3FD6C4", thinking: "#7C5CFF",
@@ -285,6 +318,12 @@
       });
       pauseBtn.addEventListener("click", function () {
         if (bridge && bridge.pauseTask) bridge.pauseTask();
+      });
+      micTestBtn.addEventListener("click", function () {
+        micTestActive = !micTestActive;
+        micTestBtn.classList.toggle("active", micTestActive);
+        micTestLabel.textContent = micTestActive ? "停止麦克风测试" : "麦克风实时测试";
+        if (bridge && bridge.setMicTestMode) bridge.setMicTestMode(micTestActive);
       });
       document.getElementById("chip-row").addEventListener("click", function (e) {
         const btn = e.target.closest(".chip");

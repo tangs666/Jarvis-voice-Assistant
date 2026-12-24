@@ -97,7 +97,7 @@
         if (type === "state_change") {
           engine.setState(data.state || "idle", data.label);
         } else if (type === "volume") {
-          engine.setRms(Number(data.rms || 0));
+          engine.setRms(Number(data.rms || 0), data.source || "mic");
         }
       }
 

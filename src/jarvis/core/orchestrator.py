@@ -221,7 +221,7 @@ class JarvisOrchestrator:
         self._enable_audio_hw = enable_audio_hardware
         self.tts_muted: bool = bool(config.tts.muted)
         self.player = AudioPlayer(
-            on_level=self._emit_audio_level,
+            on_level=lambda m: self._emit_audio_level(m, source="tts"),
             on_idle=self._on_playback_idle,
         )
         self.voiceprint = VoiceprintVerifier(
@@ -231,7 +231,7 @@ class JarvisOrchestrator:
         self.recorder = AudioRecorder(
             config.audio,
             self.asr,
-            on_level=self._emit_audio_level,
+            on_level=lambda m: self._emit_audio_level(m, source="mic"),
             on_transcript=lambda txt: self.submit_user_input(txt, speak_reply=True),
             on_barge_in=self.interrupt,
             on_status=lambda s: self.events.emit(EventType.PARTIAL_TRANSCRIPT, {"text": s}),
@@ -297,10 +297,15 @@ class JarvisOrchestrator:
             self.events.emit(EventType.MONITOR_ALERT, payload)
         self.events.log(message, "WARN" if kind == "alert" else "INFO")
 
-    def _emit_audio_level(self, metrics: AudioFrameMetrics) -> None:
+    def _emit_audio_level(self, metrics: AudioFrameMetrics, *, source: str = "mic") -> None:
         self.events.emit(
             EventType.AUDIO_LEVEL,
-            {"rms": metrics.rms, "level": metrics.level, "spectrum": metrics.spectrum},
+            {
+                "rms": metrics.rms,
+                "level": metrics.level,
+                "spectrum": metrics.spectrum,
+                "source": "tts" if source == "tts" else "mic",
+            },
         )
 
     def _on_playback_idle(self) -> None:

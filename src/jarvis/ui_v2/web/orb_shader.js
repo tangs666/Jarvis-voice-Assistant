@@ -883,6 +883,8 @@
       this.state = "idle";
       this.targetRms = 0;
       this.curRms = 0;
+      this.lastAudioSource = "mic";
+      this._lastExternalRmsTs = 0;
       this.stateEnteredAt = 0;
       this.lastFrameTs = 0;
       this.elapsed = 0;
@@ -933,7 +935,16 @@
       }
     }
 
-    setRms(rms) { this.targetRms = Math.max(0, Math.min(1, Number(rms || 0))); }
+    setRms(rms, source) {
+      this.targetRms = Math.max(0, Math.min(1, Number(rms || 0)));
+      if (source === "tts" || source === "mic") {
+        this.lastAudioSource = source;
+      }
+      this._lastExternalRmsTs = performance.now();
+    }
+    hasLiveAudio() {
+      return this._lastExternalRmsTs > 0 && (performance.now() - this._lastExternalRmsTs) < 1500;
+    }
     setLowSpec(flag) { this.lowSpec = !!flag; }
 
     renderAt(timeSec, stateName, rms, opts) {
@@ -1002,9 +1013,9 @@
       const pulseScale = this.state === "confirm" && ageSec < 0.7 ? pr.pulseScale * Math.sin((ageSec / 0.7) * Math.PI) : 0.0;
       const shakePx = this.state === "error" && ageSec < 0.35 ? Math.sin(ageSec * 42.0) * pr.shakeAmp * Math.exp(-ageSec * 7.0) : 0.0;
 
-      // Gentle simulated voice wave in listening/speaking when no external RMS is fed
+      // Use 100% REAL mic/TTS RMS when live audio is connected; fall back to gentle wave only in standalone preview
       let v = this.curRms;
-      if ((this.state === "listening" || this.state === "speaking") && v < 0.01) {
+      if ((this.state === "listening" || this.state === "speaking") && !this.hasLiveAudio() && v < 0.01) {
         v = 0.32 + 0.28 * (0.5 + 0.5 * Math.sin(this.elapsed * 2.1)) * (0.7 + 0.3 * Math.sin(this.elapsed * 0.9));
       }
 

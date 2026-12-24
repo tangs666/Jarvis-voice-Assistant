@@ -241,7 +241,7 @@ def main() -> int:
     if "--v2" in args:
         from jarvis.ui_v2.manager import run_pyside6_ui
 
-        return run_pyside6_ui()
+        return run_pyside6_ui(mic_test="--mic-test" in args)
     if "--qt" in args:
         return run_qt_gui(start_mode="hud")
     if "--helmet" in args:

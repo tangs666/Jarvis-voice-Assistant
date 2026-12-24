@@ -70,7 +70,7 @@ def test_ui_v2_static_hygiene_no_native_layout_widgets_and_zero_cdn() -> None:
         src = py_file.read_text(encoding="utf-8")
         assert not forbidden_qt.search(src), f"Forbidden native widget found in {py_file.name}"
 
-    required_assets = ("qwebchannel.js", "tokens.css", "orb_shell.html", "orb_shader.js", "console.html")
+    required_assets = ("qwebchannel.js", "tokens.css", "orb_shell.html", "orb_shader.js", "orb-asset.png", "console.html")
     for asset in required_assets:
         assert (WEB_DIR / asset).is_file(), f"Missing local offline asset: {asset}"
 
@@ -125,6 +125,18 @@ for st in ("IDLE", "LISTENING", "EXECUTING", "SPEAKING", "AWAITING_CONFIRM", "ER
 
 emitted_states = [p["state"] for t, p in ui.bridge.last_events if t == "state_change"]
 assert emitted_states == ["idle", "listening", "thinking", "speaking", "confirm", "error", "idle"], emitted_states
+
+# Emit real mic & TTS volume envelopes and confirm JSON bridge forwards source + rms + bands
+bus.emit(EventType.AUDIO_LEVEL, {"rms": 0.42, "level": 0.65, "source": "mic", "spectrum": [0.2] * 32})
+app.processEvents()
+bus.emit(EventType.AUDIO_LEVEL, {"rms": 0.0, "level": 0.0, "source": "mic", "spectrum": [0.0] * 32})
+app.processEvents()
+bus.emit(EventType.AUDIO_LEVEL, {"rms": 0.51, "level": 0.78, "source": "tts", "spectrum": [0.4] * 32})
+app.processEvents()
+
+vol_events = [p for t, p in ui.bridge.last_events if t == "volume"]
+assert any(v["source"] == "mic" and v["rms"] == 0.65 for v in vol_events), vol_events
+assert any(v["source"] == "tts" and v["rms"] == 0.78 for v in vol_events), vol_events
 
 # Verify self-window mode transitions do not raise
 ui._apply_self_window_mode({"mode": "hidden"})

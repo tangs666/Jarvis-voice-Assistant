@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import sys
+import time
 from typing import Any
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWebEngineCore import QWebEngineProfile
 from PySide6.QtWidgets import QApplication
 
+from jarvis.audio.vad import AudioFrameMetrics
 from jarvis.config import AppConfig
 from jarvis.core.events import Event, EventBus, EventType
 from jarvis.ui_v2.bridge import (
@@ -22,6 +24,7 @@ from jarvis.ui_v2.bridge import (
     map_jarvis_state_to_ui,
 )
 from jarvis.ui_v2.console_window import ConsoleWindow
+from jarvis.ui_v2.mic_probe import LiveMicProbe
 from jarvis.ui_v2.orb_window import OrbWindow
 from jarvis.ui_v2.overlay_window import ConfirmCardWindow, OverlayWindow
 
@@ -61,6 +64,7 @@ class JarvisV2UIManager:
             on_toggle_console=self.toggle_console,
             on_save_orb_position=self._on_save_orb_position,
             on_set_low_spec=self._on_set_low_spec,
+            on_set_mic_test=self.set_mic_test_mode,
         )
 
         saved_pos = None
@@ -83,6 +87,13 @@ class JarvisV2UIManager:
         self.confirm_card = ConfirmCardWindow(on_choice=self._on_resolve_confirm)
 
         self._saved_vis: tuple[bool, bool, bool] | None = None
+        self._last_volume_emit_ts = 0.0
+        self._last_volume_source = ""
+        self._mic_probe = LiveMicProbe(
+            self._on_mic_probe_level,
+            sample_rate=config.audio.sample_rate,
+            block_ms=40,
+        )
         self._relay = _QtBusRelay()
         self._relay.busEvent.connect(self._handle_bus_event, Qt.ConnectionType.QueuedConnection)
         self._unsub = self.events.subscribe(None, self._relay.busEvent.emit)
@@ -139,8 +150,33 @@ class JarvisV2UIManager:
         flag = "true" if enabled else "false"
         try:
             self.console.web_view.page().runJavaScript(f"document.documentElement.classList.toggle('low-spec', {flag});")
+            self.orb.web_view.page().runJavaScript(f"if(window.__JARVIS_ORB__) window.__JARVIS_ORB__.setLowSpec({flag});")
         except Exception:
             pass
+
+    def _on_mic_probe_level(self, metrics: AudioFrameMetrics) -> None:
+        self.events.emit(
+            EventType.AUDIO_LEVEL,
+            {
+                "rms": metrics.rms,
+                "level": metrics.level,
+                "spectrum": metrics.spectrum,
+                "source": "mic",
+            },
+        )
+
+    def set_mic_test_mode(self, enabled: bool) -> bool:
+        """Toggle Stage 6 live microphone reaction test (streams real mic RMS straight to orb)."""
+        if enabled:
+            ok = self._mic_probe.start()
+            if ok:
+                self.dispatch_state("listening", detail="麦克风实时反应测试中")
+            else:
+                self.dispatch_state("error", detail="未检测到可用麦克风")
+            return ok
+        self._mic_probe.stop()
+        self.dispatch_state("idle")
+        return False
 
     def _handle_bus_event(self, event: Event) -> None:
         try:
@@ -151,9 +187,14 @@ class JarvisV2UIManager:
                 self.dispatch_state(str(p.get("state", "IDLE")), detail=str(p.get("detail", "")))
 
             elif et == EventType.AUDIO_LEVEL:
-                rms = float(p.get("level", 0.0))
-                bands = p.get("spectrum") if isinstance(p.get("spectrum"), list) else None
+                rms = float(p.get("level", p.get("rms", 0.0)))
                 src = str(p.get("source", "mic"))
+                now = time.monotonic()
+                if rms > 0.001 and src == self._last_volume_source and (now - self._last_volume_emit_ts) < 0.025:
+                    return
+                self._last_volume_emit_ts = now
+                self._last_volume_source = src
+                bands = p.get("spectrum") if isinstance(p.get("spectrum"), list) else None
                 self.bridge.emit_json("volume", build_volume_payload(rms, source=src, bands=bands))
 
             elif et == EventType.GUI_TASK_STARTED:
@@ -248,6 +289,10 @@ class JarvisV2UIManager:
 
     def close(self) -> None:
         try:
+            self._mic_probe.stop()
+        except Exception:
+            pass
+        try:
             self._unsub()
         except Exception:
             pass
@@ -258,7 +303,7 @@ class JarvisV2UIManager:
                 pass
 
 
-def run_pyside6_ui() -> int:
+def run_pyside6_ui(*, mic_test: bool = False) -> int:
     """Launch J.A.R.V.I.S. with the new PySide6 3-layer UI v2 skeleton (--v2)."""
     from jarvis.config import load_config
     from jarvis.core.orchestrator import JarvisOrchestrator
@@ -280,6 +325,8 @@ def run_pyside6_ui() -> int:
     orchestrator.events.log(report.summary_line, "INFO")
 
     ui = JarvisV2UIManager(config, orchestrator.events, orchestrator=orchestrator, show_on_init=True)
+    if mic_test:
+        ui.set_mic_test_mode(True)
     hotkey_thread = Win32GlobalHotkeyThread(on_warning=lambda msg: orchestrator.events.log(msg, "WARN"))
     hotkey_thread.add(config.gui_agent.emergency_stop_hotkey, lambda: orchestrator.gui_agent.pause("已暂停"))
     if config.gui_agent.toggle_ui_hotkey:
