@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>方向 A · 有机光球 + 独立指令台</title>
+  <link rel="stylesheet" href="tokens.css" />
+  <style>
+    /* Direction A specific morphology: 160x160 organic orb + 360px linked console */
+    .orb-shell {
+      position: absolute;
+      width: 160px;
+      height: 160px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 65;
+    }
+    .orb-aura {
+      position: absolute;
+      width: 138px;
+      height: 138px;
+      border-radius: 50%;
+      background:
+        radial-gradient(circle at 38% 36%, rgba(154, 160, 172, 0.28), rgba(154, 160, 172, 0.08) 54%, transparent 74%),
+        radial-gradient(circle at 66% 64%, rgba(154, 160, 172, 0.20), transparent 62%);
+      filter: blur(8px);
+    }
+    .orb-aura.exec {
+      background:
+        radial-gradient(circle at 34% 38%, rgba(124, 92, 255, 0.50), rgba(124, 92, 255, 0.14) 55%, transparent 75%),
+        radial-gradient(circle at 68% 62%, rgba(124, 92, 255, 0.32), transparent 64%);
+      filter: blur(9px);
+    }
+    .orb-core {
+      position: relative;
+      width: 76px;
+      height: 76px;
+      border-radius: 50%;
+      background:
+        radial-gradient(circle at 34% 30%, rgba(232, 234, 237, 0.22), rgba(20, 22, 28, 0.96) 52%, #07080B 100%);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.55), inset 0 1px 10px rgba(255, 255, 255, 0.14);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .orb-core::after {
+      content: "";
+      position: absolute;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(154, 160, 172, 0.55), transparent 72%);
+      top: 14px;
+      left: 16px;
+    }
+    .orb-core.exec::after {
+      background: radial-gradient(circle, rgba(124, 92, 255, 0.85), transparent 72%);
+    }
+    .orb-arc {
+      position: absolute;
+      width: 102px;
+      height: 102px;
+    }
+
+    /* Idle hover pill note (300ms hover) */
+    .hover-strip {
+      position: absolute;
+      padding: 6px 12px;
+      border-radius: var(--r-pill);
+      font-size: var(--fs-11);
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+
+    /* Docked half-orb edge fusion */
+    .orb-half-dock {
+      position: absolute;
+      right: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 26px;
+      height: 108px;
+      border-radius: 54px 0 0 54px;
+      background: linear-gradient(180deg, rgba(154, 160, 172, 0.35), rgba(20, 22, 28, 0.92), rgba(154, 160, 172, 0.25));
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-right: none;
+      box-shadow: -6px 0 24px rgba(0, 0, 0, 0.45), inset 1px 0 0 rgba(255, 255, 255, 0.18);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .orb-half-dock i {
+      width: 4px;
+      height: 36px;
+      border-radius: 9999px;
+      background: var(--st-idle);
+      opacity: 0.78;
+    }
+
+    /* L2 Console Card (width 360px) with beak pointing to orb */
+    .console-a {
+      position: absolute;
+      right: 176px;
+      top: 230px;
+      width: 360px;
+      border-radius: var(--r-card);
+      padding: var(--pad-card);
+      display: flex;
+      flex-direction: column;
+      gap: var(--gap-block);
+      z-index: 64;
+      overflow: visible;
+    }
+    .console-a-beak {
+      position: absolute;
+      right: -8px;
+      top: 196px;
+      width: 16px;
+      height: 16px;
+      background: rgba(20, 22, 28, 0.92);
+      border-right: 1px solid rgba(255, 255, 255, 0.12);
+      border-top: 1px solid rgba(255, 255, 255, 0.12);
+      transform: rotate(45deg);
+      z-index: 2;
+    }
+    .compare-grid.cols-3 {
+      grid-template-columns: repeat(3, 1fr);
+    }
+  </style>
+</head>
+<body>
+  <div id="view-idle" class="desktop">
+    <div class="spec-header">
+      <span class="spec-badge">方向 A · 待命态</span>
+      <span class="mono">1440×900 · 有机光球 (160×160) · 默认右侧中部停靠</span>
+    </div>
+
+    <!-- Third-party dynamic island (untouched) -->
+    <div class="third-party-island">
+      <span class="tp-dot"></span>
+      <span>剩余0个待办</span>
+      <span class="tp-bars"></span>
+      <span class="tp-tag">focusd-island.exe (置顶保留)</span>
+    </div>
+
+    <!-- Mock Edge / Bilibili window -->
+    <div class="mock-browser" data-tpl="browser"></div>
+
+    <!-- Bottom-right piggy safe zone -->
+    <div class="piggy-safe-zone">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M9 9h6v6H9z"/></svg>
+      <span>Piggy 避让区</span>
+    </div>
+
+    <!-- L1 Organic Orb (idle, right-edge middle, 160x160 fixed) -->
+    <div class="orb-shell" style="right: 16px; top: 360px;">
+      <div class="orb-aura"></div>
+      <div class="orb-core"></div>
+    </div>
+
+    <!-- Callouts -->
+    <div class="callout" style="right: 192px; top: 368px;">
+      L1 Orb: 160×160 固定不变形<br/>
+      核心 #14161C + 待命光晕 #9AA0AC<br/>
+      呼吸周期 3.2s · 零顶栏占用
+    </div>
+    <div class="callout" style="right: 192px; top: 454px;">
+      右键环形菜单 6 快捷项<br/>
+      悬停 300ms → 极简条「说点什么…」<br/>
+      透明区 100% 点击穿透
+    </div>
+    <div class="callout amber" style="left: 526px; top: 56px;">
+      顶部中央归 focusd-island.exe · 方向 A 零冲突
+    </div>
+
+    <div class="callout-bar">
+      <span class="swatch"><i style="background:#0A0B0F"></i>#0A0B0F 底</span>
+      <span class="swatch"><i style="background:#14161C"></i>#14161C 88% blur 24px</span>
+      <span class="swatch"><i style="background:#E8EAED"></i>#E8EAED 正文</span>
+      <span class="swatch"><i style="background:#9AA0AC"></i>#9AA0AC 待命</span>
+      <span class="swatch"><i style="background:#7C5CFF"></i>#7C5CFF 单强调色</span>
+      <span>字号 11/13/15/20/28 · 圆角 18/9999/10 · 4px网格</span>
+    </div>
+
+    <div class="mock-taskbar">
+      <div class="tb-icon"></div><div class="tb-icon active"></div><div class="tb-icon"></div><div class="tb-icon"></div>
+      <span class="tb-clock">19:52</span>
+    </div>
+  </div>
+
+  <div id="view-executing" class="desktop hidden">
+    <div class="spec-header">
+      <span class="spec-badge">方向 A · 执行中</span>
+      <span class="mono">L1 光球(+8px偏移+1.6s弧线) + L2 360px指令台 + L3 指示圈与字幕</span>
+    </div>
+
+    <div class="third-party-island">
+      <span class="tp-dot"></span>
+      <span>剩余0个待办</span>
+      <span class="tp-bars"></span>
+      <span class="tp-tag">focusd-island.exe</span>
+    </div>
+
+    <div class="mock-browser" data-tpl="browser"></div>
+
+    <!-- L3 Action Target Ring -->
+    <div class="action-ring">
+      <div class="action-ring-label">L3 指示圈 · 80ms 放大 / 400ms 淡出</div>
+    </div>
+
+    <!-- L3 Voice Caption Bubble -->
+    <div class="glass-card caption-bubble">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7C5CFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
+      <span>已找到搜索框，正在输入「vivo手机」</span>
+    </div>
+
+    <!-- L2 Console Card (360px wide, linked beak) -->
+    <div class="glass-card console-a">
+      <div class="console-a-beak"></div>
+      <div class="status-row">
+        <div class="status-left">
+          <span class="st-dot" style="background: var(--st-exec); box-shadow: 0 0 8px rgba(124,92,255,0.7);"></span>
+          <span class="title-text">执行中 · B站搜索</span>
+        </div>
+        <span class="st-time">19:52:08</span>
+      </div>
+
+      <div class="step-list" data-tpl="steps"></div>
+      <div class="chip-row" data-tpl="chips"></div>
+      <div class="input-row" data-tpl="input"></div>
+      <div class="btn-pause" data-tpl="pause"></div>
+    </div>
+
+    <!-- L1 Orb shifted +8px right with single 1.6s uniform rotating arc -->
+    <div class="orb-shell" style="right: 8px; top: 360px;">
+      <div class="orb-aura exec"></div>
+      <svg class="orb-arc" viewBox="0 0 104 104">
+        <circle cx="52" cy="52" r="46" fill="none" stroke="rgba(124,92,255,0.16)" stroke-width="1.5"/>
+        <path d="M 52 6 A 46 46 0 0 1 95 68" fill="none" stroke="#7C5CFF" stroke-width="2.5" stroke-linecap="round"/>
+      </svg>
+      <div class="orb-core exec"></div>
+    </div>
+
+    <div class="callout" style="right: 176px; top: 150px;">
+      L2 指令台: w=360 · pad=16 · gap=12<br/>
+      radius=18 · blur=24px · 2.6% 噪点<br/>
+      1px 内发光描边 rgba(255,255,255,0.12)
+    </div>
+    <div class="callout" style="right: 18px; top: 534px;">
+      全局唯一旋转弧线<br/>
+      1.6s 匀速 · 球右移 8px
+    </div>
+
+    <div class="piggy-safe-zone">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M9 9h6v6H9z"/></svg>
+      <span>Piggy 避让区</span>
+    </div>
+
+    <div class="callout-bar">
+      <span class="swatch"><i style="background:#7C5CFF"></i>#7C5CFF 执行</span>
+      <span class="swatch"><i style="background:#3FD6C4"></i>#3FD6C4 倾听</span>
+      <span class="swatch"><i style="background:#FFB020"></i>#FFB020 等确认</span>
+      <span class="swatch"><i style="background:#FF5C5C"></i>#FF5C5C 出错</span>
+      <span>动效: 200ms cubic-bezier(0.2,0.8,0.2,1) 展开 / 160ms 收起</span>
+    </div>
+
+    <div class="mock-taskbar">
+      <div class="tb-icon"></div><div class="tb-icon active"></div><div class="tb-icon"></div><div class="tb-icon"></div>
+      <span class="tb-clock">19:52</span>
+    </div>
+  </div>
+
+  <div id="view-compare" class="compare-canvas hidden">
+    <div class="compare-head">
+      <div class="compare-title">方向 A · 展开 / 收起局部对比（有机光球 + 独立指令台）</div>
+      <div class="compare-sub">cubic-bezier(0.2, 0.8, 0.2, 1) · 展开 200ms / 收起 160ms · 零回弹</div>
+    </div>
+
+    <div class="compare-grid cols-3">
+      <div class="glass-card compare-panel">
+        <div class="panel-label">① 贴边半圆融合态 <span>距边 ≤28px 自动吸附</span></div>
+        <div class="panel-stage">
+          <div class="orb-half-dock"><i></i></div>
+          <div style="position:absolute; right:40px; top:50%; transform:translateY(-50%); font-family:var(--font-mono); font-size:11px; color:var(--text-muted); text-align:right;">
+            26×108 半圆贴边条<br/>拖离即恢复 160×160 圆球<br/>多屏 125%/150% 记忆位置
+          </div>
+        </div>
+        <div class="panel-note">占屏宽度仅 26px · 完全不干扰顶部 focusd-island.exe</div>
+      </div>
+
+      <div class="glass-card compare-panel">
+        <div class="panel-label">② 待命圆球 + 悬停条 <span>hover 300ms</span></div>
+        <div class="panel-stage">
+          <div class="glass-card hover-strip" style="left: 48px; top: 50%; transform: translateY(-50%);">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            <span>说点什么…</span>
+          </div>
+          <div class="orb-shell" style="right: 36px; top: 50%; transform: translateY(-50%);">
+            <div class="orb-aura"></div>
+            <div class="orb-core"></div>
+          </div>
+        </div>
+        <div class="panel-note">单击倾听 · 双击展开指令台 · 长按 500ms 急停</div>
+      </div>
+
+      <div class="glass-card compare-panel">
+        <div class="panel-label">③ 展开指令台态 <span>scale 0.96→1 + 球右移 8px</span></div>
+        <div class="panel-stage" style="padding: 16px;">
+          <div class="glass-card" style="width: 300px; border-radius: 18px; padding: 14px; display:flex; flex-direction:column; gap:10px; overflow:visible;">
+            <div class="status-row" style="padding-bottom:8px;">
+              <div class="status-left" style="font-size:13px;">
+                <span class="st-dot" style="background: var(--st-exec);"></span>
+                <span>执行中</span>
+              </div>
+              <span class="st-time">19:52:08</span>
+            </div>
+            <div class="step-list" style="gap:6px;" data-tpl="steps-mini"></div>
+            <div class="chip-row" data-tpl="chips"></div>
+            <div class="btn-pause" style="height:32px;" data-tpl="pause"></div>
+            <div style="position:absolute; right:-7px; top:50%; transform:translateY(-50%) rotate(45deg); width:14px; height:14px; background:#14161C; border-right:1px solid rgba(255,255,255,0.12); border-top:1px solid rgba(255,255,255,0.12);"></div>
+          </div>
+          <div style="width:44px; height:44px; border-radius:50%; border:2px solid #7C5CFF; background:#0A0B0F; margin-left:16px; box-shadow:0 0 18px rgba(124,92,255,0.4); flex-shrink:0;"></div>
+        </div>
+        <div class="panel-note">尖角连接视觉成一体 · 收起 160ms · 点空白收起回原位</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const view = new URLSearchParams(location.search).get("view") || "idle";
+      ["idle", "executing", "compare"].forEach(v => {
+        document.getElementById("view-" + v).classList.toggle("hidden", v !== view);
+      });
+
+      const browserHtml = `
+        <div class="mock-tabbar">
+          <div class="mock-tab"><span class="mock-tab-dot"></span><span>vivo手机-哔哩哔哩_bilibili</span></div>
+          <div class="mock-win-btns">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 12h14"/></svg>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </div>
+        </div>
+        <div class="mock-addrbar">
+          <div class="mock-nav-icons">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v4h-4"/></svg>
+          </div>
+          <div class="mock-url">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            <span>https://search.bilibili.com/all?keyword=vivo手机</span>
+          </div>
+        </div>
+        <div class="mock-page">
+          <div class="bili-header">
+            <div class="bili-brand">bilibili</div>
+            <div class="bili-search-wrap">
+              <div class="bili-search-text">vivo手机</div>
+              <div class="bili-search-btn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                <span>搜索</span>
+              </div>
+            </div>
+          </div>
+          <div class="bili-tabs">
+            <span class="active">综合</span><span>视频 99+</span><span>专栏 99+</span><span>用户 81</span>
+          </div>
+          <div class="bili-grid">
+            ${[
+              ["t1","2026 年终 vivo 手机怎么选？","刺猬厂长 · 8.5万播放"],
+              ["t2","全价位 vivo 手机红黑榜指南","基准评测所 · 10.4万播放"],
+              ["t3","vivo S70 系列 4K 闪光开箱","数码研究所 · 9.6万播放"],
+              ["t4","拍照党与游戏党选购对比","小宝推荐 · 6.2万播放"],
+              ["t2","X 系列影像长测对比","影像实验室 · 4.1万播放"],
+              ["t3","两千元档续航横评","硬核测评 · 5.8万播放"],
+              ["t4","OriginOS 流畅度实录","科技喵 · 3.3万播放"],
+              ["t1","vivo 旗舰三年体验总结","极客频道 · 2.7万播放"],
+            ].map(([c,t,s]) => `<div class="bili-card"><div class="bili-thumb ${c}"></div><div class="bili-meta"><div class="bili-title-line">${t}</div><div class="bili-sub-line">${s}</div></div></div>`).join("")}
+          </div>
+        </div>`;
+      document.querySelectorAll('[data-tpl="browser"]').forEach(el => el.innerHTML = browserHtml);
+
+      const checkIco = `<svg class="step-ico" viewBox="0 0 24 24" fill="none" stroke="#3FD6C4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>`;
+      const activeIco = `<svg class="step-ico" viewBox="0 0 24 24" fill="none" stroke="#7C5CFF" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="#7C5CFF"/></svg>`;
+      const pendIco = `<svg class="step-ico" viewBox="0 0 24 24" fill="none" stroke="#9AA0AC" stroke-width="1.5"><circle cx="12" cy="12" r="9"/></svg>`;
+
+      const stepsHtml = `
+        <div class="step-item done">${checkIco}<span>打开浏览器并切到 B 站</span></div>
+        <div class="step-item active">${activeIco}<span>定位搜索框并填入「vivo手机」</span></div>
+        <div class="step-item pending">${pendIco}<span>等待结果渲染并播报前 3 条</span></div>`;
+      document.querySelectorAll('[data-tpl="steps"], [data-tpl="steps-mini"]').forEach(el => el.innerHTML = stepsHtml);
+
+      const chipsHtml = `<span class="chip">下滚一屏</span><span class="chip">只看评测</span><span class="chip">回放步骤</span>`;
+      document.querySelectorAll('[data-tpl="chips"]').forEach(el => el.innerHTML = chipsHtml);
+
+      const heights = [4,7,11,15,9,18,13,6,12,17,10,5,14,19,12,8,16,11,7,13,18,9,6,14,11,16,8,5,10,14,7,4];
+      const waveBars = heights.map(h => `<span class="w-bar" style="height:${h}px"></span>`).join("");
+      const inputHtml = `
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9AA0AC" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+        <span class="input-placeholder">说点什么可随时改向…</span>
+        <div class="waveform" title="32根真实RMS波形">${waveBars}</div>`;
+      document.querySelectorAll('[data-tpl="input"]').forEach(el => el.innerHTML = inputHtml);
+
+      const pauseHtml = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></svg><span>暂停接管（Ctrl+Alt+Q）</span>`;
+      document.querySelectorAll('[data-tpl="pause"]').forEach(el => el.innerHTML = pauseHtml);
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Jarvis UI 视觉方向预览索引</title>
+  <link rel="stylesheet" href="tokens.css" />
+  <style>
+    html, body { width: auto; height: auto; overflow: auto; }
+    .wrap { max-width: 1120px; margin: 40px auto; padding: 0 24px; }
+    h1 { font-size: var(--fs-28); font-weight: var(--fw-600); letter-spacing: 0; margin-bottom: 8px; }
+    p.desc { color: var(--text-muted); font-size: var(--fs-13); margin-bottom: 28px; }
+    .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .dir-card { padding: 16px; border-radius: var(--r-card); display: flex; flex-direction: column; gap: 12px; }
+    .dir-card h2 { font-size: var(--fs-15); font-weight: var(--fw-600); letter-spacing: 0; }
+    .dir-card p { font-size: var(--fs-13); color: var(--text-muted); flex: 1; }
+    .links { display: flex; flex-wrap: wrap; gap: 8px; }
+    a.btn {
+      height: 32px; padding: 0 12px; border-radius: var(--r-btn);
+      border: 1px solid var(--divider); background: rgba(255,255,255,0.05);
+      color: var(--text-primary); text-decoration: none; font-size: var(--fs-11);
+      display: inline-flex; align-items: center;
+    }
+    a.btn.primary { background: var(--accent-soft); border-color: var(--accent-border); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Jarvis 桌面 UI 视觉方向预览（Step 8.1）</h1>
+    <p class="desc">三个方向均为 1440×900 离线静态 HTML，统一遵守 tokens.css（#0A0B0F / #14161C 88% + 24px blur / #E8EAED / 单强调色 #7C5CFF / 1.5px 线性图标 / 2.6% 噪点）。</p>
+    <div class="cards">
+      <div class="glass-card dir-card">
+        <h2>方向 A · 有机光球 + 独立指令台</h2>
+        <p>固定 160×160 光球停靠右侧中部，完全避开顶部 focusd-island.exe。执行时展开 360px 毛玻璃指令台并带尖角连线。</p>
+        <div class="links">
+          <a class="btn primary" href="dir_a_orb.html?view=idle">待命态</a>
+          <a class="btn" href="dir_a_orb.html?view=executing">执行中</a>
+          <a class="btn" href="dir_a_orb.html?view=compare">展开对比</a>
+        </div>
+      </div>
+      <div class="glass-card dir-card">
+        <h2>方向 B · 顶部胶囊 / 灵动岛</h2>
+        <p>顶部 216×38 胶囊，执行时向下展开 420px 任务岛。主动礼让 focusd-island.exe 至其右侧 ≥16px，绝不抢置顶。</p>
+        <div class="links">
+          <a class="btn primary" href="dir_b_island.html?view=idle">待命态</a>
+          <a class="btn" href="dir_b_island.html?view=executing">执行中</a>
+          <a class="btn" href="dir_b_island.html?view=compare">展开对比</a>
+        </div>
+      </div>
+      <div class="glass-card dir-card">
+        <h2>方向 C · 屏幕边缘细条 + 角标状态灯</h2>
+        <p>待机最轻：右侧贴边 6×140 细条 + 32×32 状态灯。执行时从右侧滑出 320px 抽屉，零干扰顶部与左下区域。</p>
+        <div class="links">
+          <a class="btn primary" href="dir_c_edge_rail.html?view=idle">待命态</a>
+          <a class="btn" href="dir_c_edge_rail.html?view=executing">执行中</a>
+          <a class="btn" href="dir_c_edge_rail.html?view=compare">展开对比</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
