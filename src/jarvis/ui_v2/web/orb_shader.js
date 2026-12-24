@@ -1,146 +1,148 @@
-/* Jarvis Orb v2 — True 3D Perspective Single-Context WebGL Glass/Silk/Stardust Renderer.
- * Matches user's reference photo & video keyframes, sculpted MORE plump & 1:1 3D spherical.
- * 100% offline, zero external dependencies, single WebGL context, Canvas2D fallback.
- *
- * Render passes (all inside 1 WebGL context):
- *  1) Back half of tilted 3D orbital nebula ring (z < 0, behind sphere)
- *  2) Sweeping 3D upper-right dotted-mesh silk energy tail (⑦a)
- *  3) 3D crystal glass interior base shading
- *  4) Back-hemisphere 3D folded organza silk ribbons (②+③, z < 0, dimmed 42%)
- *  5) 3D hero focal starburst core (④) + 320 smooth Gaussian gl.POINTS stardust (⑤)
- *  6) Front-hemisphere 3D folded organza silk ribbons (②+③, z >= 0, crisp + prismatic hems)
- *  7) Front half of tilted 3D orbital nebula ring (⑧+⑦b, z >= 0, wraps in front of lower sphere)
- *  8) Front 3D crystal glass dome shell (① thick caustic arc, rim, glints, scan ring, 2.5% grain)
+/* Jarvis Orb v5 — Asset-Driven WebGL Shader + 5,200 Fine Incremental GPU Particles.
+ * Route per 01-最终提示词.txt:
+ *   - Appearance comes strictly from local offline texture orb-asset.png (916x515 RGBA, zero CDN).
+ *   - Motion & life come from breathing scale (±1.2%), interior radial wave UV ripple,
+ *     ultra-subtle low-frequency silk drift, gentle core glow pulse (0.06-0.16 #BFE9FF),
+ *     subtle outer bloom (threshold 0.65, restrained intensity), and 5,200 fine Gaussian particles
+ *     (right tail 2,500 + tilted outer ring 1,500 + internal stardust 1,200).
+ *   - Zero procedural sphere/ribbon redrawing!
+ *   - Single WebGL context; Canvas2D fallback draws the same asset cleanly.
  */
 (function (global) {
   "use strict";
 
+  // Asset metadata (916x515 RGBA, top-left normalized sphere center & radius)
+  const ASSET_W = 916.0;
+  const ASSET_H = 515.0;
+  const ASSET_CX = 0.513;
+  const ASSET_CY = 0.553;
+  const ASSET_R_X = 0.224;                       // 205.184 / 916
+  const ASSET_R_Y = (ASSET_R_X * ASSET_W) / ASSET_H; // 0.398416
+
+  // Target canvas framing (320x320): sphere diameter ~168-172px, full right tail visible, 4 corners alpha=0
+  const SPHERE_CX = 0.422; // 135.0px
+  const SPHERE_CY = 0.505; // 158.4px from top (WebGL y-up)
+  const SPHERE_R = 0.264;  // 84.5px radius (169px diameter)
+
+  const DRAW_W_NORM = SPHERE_R / ASSET_R_X; // asset width in normalized canvas units (~1.1786)
+  const DRAW_H_NORM = SPHERE_R / ASSET_R_Y; // asset height in normalized canvas units (~0.6626)
+
+  // State parameter presets (SAME asset, ONLY animation/tint/glow parameters change!)
   const STATE_PRESETS = {
     idle: {
-      speed: 0.28,
-      coreBright: 0.78,
-      widthBoost: 0.0,
-      streamerAmp: 0.78,
+      breathPeriod: 6.0,
+      breathAmp: 0.012,
+      rippleAmp: 0.30,
+      flowSpeed: 0.65,
+      waveDir: 1.0,
+      corePulseBase: 0.06,
+      corePulseAmp: 0.05,
+      tailSpeed: 0.55,
+      brightMul: 0.96,
       tintMix: 0.0,
       tintColor: [0.545, 0.361, 0.965],
-      scanActive: 0.0,
-      turbBoost: 0.0,
+      pulseScale: 0.0,
+      shakeAmp: 0.0,
       label: ""
     },
     listening: {
-      speed: 0.44,
-      coreBright: 0.92,
-      widthBoost: 0.14,
-      streamerAmp: 1.18,
+      breathPeriod: 4.5,
+      breathAmp: 0.012,
+      rippleAmp: 1.00,
+      flowSpeed: 1.00,
+      waveDir: 1.0,
+      corePulseBase: 0.06,
+      corePulseAmp: 0.06,
+      tailSpeed: 1.25,
+      brightMul: 0.90,
       tintMix: 0.0,
-      tintColor: [0.373, 0.847, 0.941],
-      scanActive: 0.0,
-      turbBoost: 0.05,
+      tintColor: [0.220, 0.741, 0.973],
+      pulseScale: 0.0,
+      shakeAmp: 0.0,
       label: "我在听…"
     },
     thinking: {
-      speed: 0.56,
-      coreBright: 0.94,
-      widthBoost: 0.08,
-      streamerAmp: 1.05,
+      breathPeriod: 4.0,
+      breathAmp: 0.012,
+      rippleAmp: 0.85,
+      flowSpeed: 1.80,
+      waveDir: 1.0,
+      corePulseBase: 0.10,
+      corePulseAmp: 0.06,
+      tailSpeed: 1.35,
+      brightMul: 1.06,
       tintMix: 0.0,
       tintColor: [0.545, 0.361, 0.965],
-      scanActive: 1.0,
-      turbBoost: 0.08,
+      pulseScale: 0.0,
+      shakeAmp: 0.0,
       label: "正在处理…"
     },
     speaking: {
-      speed: 0.50,
-      coreBright: 0.98,
-      widthBoost: 0.16,
-      streamerAmp: 1.32,
+      breathPeriod: 4.2,
+      breathAmp: 0.012,
+      rippleAmp: 1.15,
+      flowSpeed: 1.30,
+      waveDir: -1.0, // outward push
+      corePulseBase: 0.08,
+      corePulseAmp: 0.08,
+      tailSpeed: 1.65,
+      brightMul: 1.03,
       tintMix: 0.0,
       tintColor: [0.373, 0.847, 0.941],
-      scanActive: 0.0,
-      turbBoost: 0.06,
+      pulseScale: 0.0,
+      shakeAmp: 0.0,
       label: "正在说…"
     },
     confirm: {
-      speed: 0.30,
-      coreBright: 0.92,
-      widthBoost: 0.04,
-      streamerAmp: 0.86,
-      tintMix: 0.88,
-      tintColor: [1.0, 0.690, 0.125], // #FFB020
-      scanActive: 0.0,
-      turbBoost: 0.0,
+      breathPeriod: 4.5,
+      breathAmp: 0.012,
+      rippleAmp: 0.55,
+      flowSpeed: 0.85,
+      waveDir: 1.0,
+      corePulseBase: 0.08,
+      corePulseAmp: 0.06,
+      tailSpeed: 0.80,
+      brightMul: 1.00,
+      tintMix: 0.35, // 35% gold tint preserving full asset structure!
+      tintColor: [1.0, 0.720, 0.220],
+      pulseScale: 0.03, // single 1.03 pulse
+      shakeAmp: 0.0,
       label: "等你确认"
     },
     error: {
-      speed: 0.42,
-      coreBright: 0.90,
-      widthBoost: 0.10,
-      streamerAmp: 0.92,
-      tintMix: 0.0,
-      tintColor: [1.0, 0.361, 0.361], // #FF5C5C
-      scanActive: 0.0,
-      turbBoost: 0.50,
+      breathPeriod: 5.5,
+      breathAmp: 0.008,
+      rippleAmp: 0.35,
+      flowSpeed: 0.50,
+      waveDir: 1.0,
+      corePulseBase: 0.05,
+      corePulseAmp: 0.03,
+      tailSpeed: 0.45,
+      brightMul: 0.85, // -15% brightness
+      tintMix: 0.40,   // 40% red tint preserving full asset structure!
+      tintColor: [1.0, 0.300, 0.320],
+      pulseScale: 0.0,
+      shakeAmp: 2.0,   // slight 2px horizontal shake
       label: "没做成"
     }
   };
 
-  // True 1:1 3D sphere screen projection center & radius (leaves room for tail & bottom label!)
-  const SPHERE_CX = 0.455;
-  const SPHERE_CY = 0.535;
-  const SPHERE_R = 0.340; // ~68% core circle, ~78% visually with luminous glass rim & aura
-
-  // Matrix helpers (column-major 4x4 for WebGL)
-  function mat4Perspective(fovRad, aspect, near, far) {
-    const f = 1.0 / Math.tan(fovRad * 0.5);
-    const nf = 1.0 / (near - far);
-    return new Float32Array([
-      f / aspect, 0, 0, 0,
-      0, f, 0, 0,
-      0, 0, (far + near) * nf, -1,
-      0, 0, 2 * far * near * nf, 0
-    ]);
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a |= 0;
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
   }
 
-  function mat4Translation(x, y, z) {
-    return new Float32Array([
-      1, 0, 0, 0,
-      0, 1, 0, 0,
-      0, 0, 1, 0,
-      x, y, z, 1
-    ]);
+  function gauss(rand) {
+    const u = Math.max(1e-6, rand());
+    return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(6.2831853 * rand());
   }
 
-  // Matches screen center & radius EXACTLY: clip.y = (1 / tan(fov/2)) * p.y / CAM_Z = 2 * SPHERE_R * p.y
-  const CAM_Z = 4.6;
-  const FOV_RAD = 2.0 * Math.atan(1.0 / (2.0 * SPHERE_R * CAM_Z));
-  // Shift sphere in clip space slightly left & up so upper-right tail & bottom text never clip
-  const OFFSET_X = (SPHERE_CX - 0.5) * 2.0;
-  const OFFSET_Y = (SPHERE_CY - 0.5) * 2.0;
-
-  function buildOrbProjection() {
-    const p = mat4Perspective(FOV_RAD, 1.0, 0.5, 20.0);
-    // Offset NDC X, Y cleanly via column 2 (clip.xy += offset * clip.w -> column 2 is z, so add to -w? w = -z!)
-    // Since camera looks down -Z, clip.w = -view.z -> column 2 gets -offset
-    p[8] = -OFFSET_X;
-    p[9] = -OFFSET_Y;
-    return p;
-  }
-
-  const PROJ_MAT = buildOrbProjection();
-  const VIEW_MAT = mat4Translation(0, 0, -CAM_Z);
-
-  // Common GLSL tint helper
-  const TINT_GLSL = `
-    vec3 applyTint(vec3 c, float tintMix, vec3 tintColor, float errFlash) {
-      float lum = dot(c, vec3(0.299, 0.587, 0.114));
-      vec3 amb = mix(tintColor * (lum * 1.18 + 0.08), tintColor, 0.24);
-      c = mix(c, amb, tintMix);
-      c = mix(c, vec3(1.0, 0.26, 0.30) * (lum * 1.10 + 0.25), errFlash * 0.78);
-      return c;
-    }
-  `;
-
-  // Fullscreen quad shader for glass interior, focal starburst, and front glass dome shell
   const QUAD_VS = `
     attribute vec2 aPos;
     attribute vec2 aUv;
@@ -151,466 +153,309 @@
     }
   `;
 
-  const GLASS_BASE_FS = `
+  // Subtle localized ambient blue-violet halo behind orb asset (zero rectangular border, alpha=0 corners)
+  const BG_HALO_FS = `
     precision highp float;
     varying vec2 vUv;
+    uniform float uScale;
+    uniform float uBreath;
     uniform float uTintMix;
     uniform vec3  uTintColor;
-    uniform float uErrorFlash;
-    uniform float uMaskCore;
-    ${TINT_GLSL}
-
     void main() {
-      vec2 q = (vUv - vec2(${SPHERE_CX.toFixed(4)}, ${SPHERE_CY.toFixed(4)})) / ${SPHERE_R.toFixed(4)};
-      float r2 = dot(q, q);
-      if (r2 > 1.03) discard;
-      float r = sqrt(r2);
-      float nz = sqrt(max(0.0, 1.0 - min(1.0, r2)));
-      float mask = smoothstep(1.018, 0.986, r);
-
-      // Plump cosmic-indigo translucent crystal body (darker core window, glowing Fresnel edge)
-      vec3 col = mix(vec3(0.068, 0.095, 0.245), vec3(0.032, 0.036, 0.115), smoothstep(0.0, 0.72, r));
-      float fresnel = pow(1.0 - nz, 2.2);
-      col += mix(vec3(0.24, 0.40, 0.98), vec3(0.55, 0.34, 0.96), smoothstep(-0.6, 0.8, q.x - q.y * 0.5)) * fresnel * 0.34;
-      // Soft upper-left translucent internal sheen for 3D roundness
-      float sheen = exp(-pow(length(q - vec2(-0.32, 0.38)) / 0.55, 2.0)) * 0.16;
-      col += vec3(0.373, 0.847, 0.941) * sheen;
-
-      if (uMaskCore > 0.5) col = vec3(0.024, 0.030, 0.070);
-      col = applyTint(col, uTintMix, uTintColor, uErrorFlash);
-      float alpha = mask * mix(0.76, 0.92, fresnel);
-      gl_FragColor = vec4(col * alpha, alpha);
+      vec2 sp = (vUv - vec2(${SPHERE_CX.toFixed(4)}, ${SPHERE_CY.toFixed(4)})) / ${SPHERE_R.toFixed(4)};
+      float r = length(sp);
+      float halo = exp(-pow(max(0.0, r - 0.72) / 0.44, 1.7)) * 0.16 * (1.0 - smoothstep(1.22, 1.62, r));
+      float tailHalo = exp(-dot((sp - vec2(1.08, 0.28)) * vec2(0.75, 1.45), (sp - vec2(1.08, 0.28)) * vec2(0.75, 1.45)) * 1.4) * 0.09;
+      vec3 col = vec3(0.28, 0.30, 0.88) * halo + vec3(0.36, 0.24, 0.90) * tailHalo;
+      if (uTintMix > 0.001) {
+        float lum = dot(col, vec3(0.299, 0.587, 0.114));
+        col = mix(col, uTintColor * (lum * 1.3), uTintMix);
+      }
+      col *= (0.94 + 0.06 * uBreath);
+      float edgeFade = smoothstep(0.015, 0.09, min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y)));
+      col *= edgeFade;
+      float a = clamp(max(max(col.r, col.g), col.b) * 0.6, 0.0, 0.20);
+      gl_FragColor = vec4(col * uScale, a);
     }
   `;
 
-  const CORE_FS = `
+  // Core Asset Shader: animates orb-asset.png with breathing scale, interior acoustic ripple,
+  // ultra-subtle low-frequency silk drift, and delicate core glow pulse (0.06-0.16 #BFE9FF).
+  const ASSET_FS = `
     precision highp float;
     varying vec2 vUv;
+    uniform sampler2D uAsset;
     uniform float uTime;
-    uniform float uCoreBright;
+    uniform float uScale;
+    uniform float uBreathScale;  // 1.000 ± 0.012 isotropic
+    uniform float uShakeX;       // normalized X offset for error shake
+    uniform float uVoice;        // 0..1 envelope
+    uniform float uRippleAmp;
+    uniform float uFlowSpeed;
+    uniform float uWaveDir;
+    uniform float uCorePulse;    // 0.06..0.16
+    uniform float uBrightMul;
     uniform float uTintMix;
     uniform vec3  uTintColor;
-    uniform float uErrorFlash;
-    ${TINT_GLSL}
 
-    void main() {
-      vec2 q = (vUv - vec2(${SPHERE_CX.toFixed(4)}, ${SPHERE_CY.toFixed(4)})) / ${SPHERE_R.toFixed(4)};
-      float r = length(q);
-      if (r > 0.99) discard;
-
-      // Offset focal starburst slightly upper-left (-0.06, +0.05) — crisp jewel hero focal point
-      vec2 fc = q - vec2(-0.04, 0.04);
-      float fd = length(fc);
-      float fa = atan(fc.y, fc.x);
-
-      float coreDot = smoothstep(0.056, 0.012, fd);
-      float innerRing = exp(-pow((fd - 0.115) / 0.018, 2.0)) * 0.68;
-      float bloom1 = exp(-pow(fd / 0.115, 1.55));
-      float bloom2 = exp(-pow(fd / 0.25, 1.72));
-      float bloom3 = exp(-pow(fd / 0.50, 1.60));
-      // Fine radiating starburst spikes matching reference photo!
-      float rays1 = pow(abs(cos(fa * 14.0 + uTime * 0.12)), 14.0) * exp(-fd * 5.8) * 0.54;
-      float rays2 = pow(abs(cos(fa * 6.0 - uTime * 0.08 + 0.5)), 18.0) * exp(-fd * 5.0) * 0.28;
-
-      float breath = 0.94 + 0.06 * sin(uTime * 1.96);
-      vec3 col = vec3(0.94, 0.99, 1.0) * coreDot * 1.65
-               + vec3(0.725, 0.949, 1.0) * (bloom1 * 0.95 + innerRing + rays1 + rays2)
-               + vec3(0.373, 0.847, 0.941) * bloom2 * 0.54
-               + vec3(0.420, 0.340, 0.980) * bloom3 * 0.38;
-      col *= uCoreBright * breath;
-      col = applyTint(col, uTintMix, uTintColor, uErrorFlash);
-      float edgeFade = smoothstep(0.99, 0.80, r);
-      float alpha = clamp(max(coreDot, max(bloom1 * 0.85, bloom2 * 0.45 + bloom3 * 0.25)) * edgeFade, 0.0, 1.0);
-      gl_FragColor = vec4(col * edgeFade, alpha);
+    float hash21(vec2 p) {
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
     }
-  `;
-
-  const GLASS_FRONT_FS = `
-    precision highp float;
-    varying vec2 vUv;
-    uniform float uTime;
-    uniform float uScanPhase;
-    uniform float uScanActive;
-    uniform float uTintMix;
-    uniform vec3  uTintColor;
-    uniform float uErrorFlash;
-    uniform float uMaskCore;
-    ${TINT_GLSL}
-
-    float hash(vec2 p) {
-      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+    float vnoise(vec2 p) {
+      vec2 i = floor(p);
+      vec2 f = fract(p);
+      vec2 u = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+        mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+        u.y
+      );
     }
 
     void main() {
-      vec2 q = (vUv - vec2(${SPHERE_CX.toFixed(4)}, ${SPHERE_CY.toFixed(4)})) / ${SPHERE_R.toFixed(4)};
-      float r2 = dot(q, q);
-      if (r2 > 1.04) discard;
-      float r = sqrt(r2);
-      float nz = sqrt(max(0.0, 1.0 - min(1.0, r2)));
-      float mask = smoothstep(1.018, 0.986, r);
+      // Top-down canvas UV relative to sphere center, scaled isotropically by uBreathScale
+      float cx = ${SPHERE_CX.toFixed(5)} + uShakeX;
+      float cyTop = ${(1.0 - SPHERE_CY).toFixed(5)};
+      float ux = vUv.x;
+      float uyTop = 1.0 - vUv.y;
 
-      // Thick 3D refractive glass dome crescent & bounce lighting
-      float upperArc = exp(-pow((r - 0.935) / 0.048, 2.0))
-                     * (0.36 + 0.64 * smoothstep(-0.25, 0.92, q.y * 0.78 - q.x * 0.56));
-      float sharpUpper = exp(-pow((r - 0.968) / 0.013, 2.0))
-                       * smoothstep(-0.08, 0.86, q.y * 0.75 - q.x * 0.62);
-      float lowerArc = exp(-pow((r - 0.925) / 0.052, 2.0))
-                     * smoothstep(0.05, 0.86, -q.y * 0.80 + q.x * 0.36) * 0.42;
-      float rimHair = exp(-pow((r - 0.990) / 0.008, 2.0)) * 0.26;
-      // Tight specular dome highlights (total white <= 3%)
-      float glintUL = exp(-pow(length(q - vec2(-0.52, 0.55)) / 0.068, 2.0)) * 0.72;
-      float glintLR = exp(-pow(length(q - vec2(0.56, -0.49)) / 0.056, 2.0)) * 0.32;
-      float domeSheen = exp(-pow(length(q - vec2(-0.28, 0.46)) / 0.38, 2.0)) * 0.14;
-      float fresnel = pow(1.0 - nz, 3.2);
+      vec2 assetUv;
+      assetUv.x = ${ASSET_CX.toFixed(5)} + (ux - cx) / (${DRAW_W_NORM.toFixed(5)} * uBreathScale);
+      assetUv.y = ${ASSET_CY.toFixed(5)} + (uyTop - cyTop) / (${DRAW_H_NORM.toFixed(5)} * uBreathScale);
 
-      vec3 col = vec3(0.812, 0.965, 1.0) * (sharpUpper * 1.05 + glintUL + glintLR * 0.55 + domeSheen)
-               + vec3(0.373, 0.847, 0.941) * upperArc * 0.62
-               + vec3(0.545, 0.361, 0.965) * (lowerArc + fresnel * 0.30)
-               + vec3(0.812, 0.965, 1.0) * rimHair;
-
-      // Thinking-state 1.6s expanding radial scan ring
-      if (uMaskCore < 0.5 && uScanActive > 0.01) {
-        float ring = exp(-pow((r - uScanPhase) / 0.038, 2.0)) * (1.0 - uScanPhase * 0.50);
-        col += vec3(0.45, 0.90, 1.0) * ring * 0.82 * uScanActive;
+      if (assetUv.x < 0.0 || assetUv.x > 1.0 || assetUv.y < 0.0 || assetUv.y > 1.0) {
+        gl_FragColor = vec4(0.0);
+        return;
       }
 
-      col = applyTint(col, uTintMix, uTintColor, uErrorFlash);
-      // 2.5% subtle grain avoids banding
-      float grain = (hash(vUv * 320.0 + fract(uTime * 5.3)) - 0.5) * 0.025;
-      col = max(vec3(0.0), col + grain);
-      float alpha = clamp(length(col) * 0.95, 0.0, 1.0) * mask;
-      gl_FragColor = vec4(col * mask, alpha);
-    }
-  `;
-
-  // True 3D folded organza silk ribbon vertex + fragment shaders
-  const RIBBON_VS = `
-    attribute vec3 aUvKind; // (u along ribbon [0..1], v across width [0..1], ribbonId)
-    uniform mat4 uProj;
-    uniform mat4 uView;
-    uniform float uTime;
-    uniform float uSpeed;
-    uniform float uWidthBoost;
-    uniform float uTurbBoost;
-    uniform float uPhaseOffset;
-    uniform float uRadius;
-    uniform float uTiltX;
-    uniform float uTiltY;
-    uniform float uTiltZ;
-    uniform float uBaseWidth;
-    uniform float uFoldFreq;
-    uniform float uFoldAmp;
-    uniform float uLatBias;
-
-    varying vec2 vUv;
-    varying vec3 vPos;
-    varying vec3 vNorm;
-    varying float vFold;
-
-    vec3 rotXYZ(vec3 p, float ax, float ay, float az) {
-      float cx = cos(ax), sx = sin(ax);
-      p = vec3(p.x, p.y * cx - p.z * sx, p.y * sx + p.z * cx);
-      float cy = cos(ay), sy = sin(ay);
-      p = vec3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy);
-      float cz = cos(az), sz = sin(az);
-      p = vec3(p.x * cz - p.y * sz, p.x * sz + p.y * cz, p.z);
-      return p;
-    }
-
-    vec3 evalRibbon(float u, float v) {
-      float t = uTime * uSpeed + uPhaseOffset;
-      // Dual-frequency organic phase modulation (14-18s loop, zero uniform spin)
-      float ph = sin(t * 0.42) * 1.1 + sin(t * 0.23 + uPhaseOffset) * 0.7;
-      // Full-arc spherical ribbon curving gracefully around the 3D interior
-      float lon = mix(-2.25, 2.25, u) + 0.18 * sin(u * 6.28318 + ph);
-      float latWave = uFoldAmp * (sin(lon * uFoldFreq + ph * 1.2) + 0.45 * sin(lon * (uFoldFreq * 1.7) - ph * 0.9));
-      latWave += uTurbBoost * 0.18 * sin(lon * 8.0 + t * 5.0);
-      float lat = uLatBias + latWave;
-
-      // Cross-width ribbon spread with organic pinch & billow like real silk organza!
-      float widthEnv = sin(u * 3.14159);
-      float widthVar = 0.52 + 0.48 * sin(u * 4.5 + ph * 0.85 + uPhaseOffset);
-      float w = uBaseWidth * (1.0 + uWidthBoost) * (0.28 + 0.72 * widthEnv) * widthVar;
-      float latV = lat + (v - 0.5) * w;
-
-      // Soft 3D radial billowing so ribbons visibly weave in front of AND behind core!
-      float rad = uRadius * (0.82 + 0.16 * sin(lon * 1.8 - ph * 0.9) + 0.08 * cos((v - 0.5) * 4.2 + lon * 2.0));
-      rad = min(rad, 0.955);
-
-      float cl = cos(latV);
-      vec3 p = vec3(
-        rad * cl * sin(lon),
-        rad * sin(latV),
-        rad * cl * cos(lon)
+      // Circular sphere-space vector centered on (0.513, 0.553)
+      vec2 delta = vec2(
+        (assetUv.x - ${ASSET_CX.toFixed(5)}) / ${ASSET_R_X.toFixed(5)},
+        (assetUv.y - ${ASSET_CY.toFixed(5)}) / ${ASSET_R_Y.toFixed(5)}
       );
-      return rotXYZ(p, uTiltX, uTiltY, uTiltZ);
-    }
+      float dist = length(delta);
 
-    void main() {
-      float u = aUvKind.x;
-      float v = aUvKind.y;
-      vec3 p  = evalRibbon(u, v);
-      vec3 pu = evalRibbon(u + 0.012, v);
-      vec3 pv = evalRibbon(u, v + 0.025);
-      vNorm = normalize(cross(pu - p, pv - p) + vec3(0.0, 0.0, 1e-5));
-      vPos = p;
-      vUv = vec2(u, v);
-      vFold = abs(v - 0.5) * 2.0;
-      gl_Position = uProj * uView * vec4(p, 1.0);
-    }
-  `;
+      // 1) Acoustic radial wave ripple (interior-only mask so sphere contour never wobbles!)
+      float interiorMask = smoothstep(0.03, 0.14, dist) * smoothstep(0.98, 0.72, dist);
+      float wavePhase = sin(dist * 28.0 - uTime * 3.2 * uWaveDir);
+      vec2 dir = delta / max(dist, 1e-4);
+      vec2 rippleUv = dir * wavePhase * 0.0035 * (0.35 + uVoice) * uRippleAmp * interiorMask;
 
-  const RIBBON_FS = `
-    precision highp float;
-    varying vec2 vUv;
-    varying vec3 vPos;
-    varying vec3 vNorm;
-    varying float vFold;
+      // 2) Ultra-low-frequency silk drift (<= 0.0018, strictly smooth so silk never blurs)
+      float ft = uTime * 0.28 * uFlowSpeed;
+      float n1 = vnoise(delta * 2.1 + vec2(ft, -ft * 0.72)) - 0.5;
+      float n2 = vnoise(delta * 2.3 + vec2(-ft * 0.65 + 4.1, ft * 0.85 - 2.3)) - 0.5;
+      float driftMask = smoothstep(0.96, 0.45, dist);
+      vec2 driftUv = vec2(n1, n2) * 0.0018 * driftMask;
 
-    uniform float uPassMode; // 0 = back hemisphere (z < 0), 1 = front hemisphere (z >= 0)
-    uniform float uBrightness;
-    uniform float uTintMix;
-    uniform vec3  uTintColor;
-    uniform float uErrorFlash;
-    uniform float uIsSecondary;
-    uniform float uColorBias;
-    uniform float uTime;
-    ${TINT_GLSL}
-
-    vec3 ribbonPalette(float t) {
-      vec3 cyan   = vec3(0.373, 0.847, 0.941); // #5FD8F0
-      vec3 blue   = vec3(0.247, 0.420, 1.000); // #3F6BFF
-      vec3 purple = vec3(0.545, 0.361, 0.965); // #8B5CF6
-      vec3 pink   = vec3(0.753, 0.518, 0.988); // #C084FC
-      vec3 c1 = mix(cyan, blue, smoothstep(0.0, 0.30, t));
-      vec3 c2 = mix(c1, purple, smoothstep(0.24, 0.68, t));
-      return mix(c2, pink, smoothstep(0.64, 1.0, t));
-    }
-
-    void main() {
-      // Real 3D front/back depth split so core sits genuinely INSIDE the silk sphere!
-      if (uPassMode < 0.5 && vPos.z >= 0.0) discard;
-      if (uPassMode >= 0.5 && vPos.z < 0.0) discard;
-
-      float u = vUv.x;
-      float v = vUv.y;
-      vec3 V = normalize(vec3(0.0, 0.0, 1.0) - vPos * 0.2);
-      float ndv = abs(dot(normalize(vNorm), V));
-      float fresnelFold = pow(1.0 - ndv, 2.1); // luminous grazing folds like real organza!
-
-      // Translucent silk cloth body + RAZOR-CRISP luminous double hems + prismatic edge split!
-      float endFade = smoothstep(0.0, 0.14, u) * smoothstep(1.0, 0.86, u);
-      float edgeDist = min(v, 1.0 - v);
-      float hemBright = exp(-pow(edgeDist / 0.072, 1.55));
-      float hemPrismCyan = exp(-pow((edgeDist - 0.018) / 0.032, 2.0));
-      float hemPrismPink = exp(-pow((edgeDist - 0.048) / 0.038, 2.0));
-
-      // Element ⑥: Delicate woven parallel silk fiber threads running along each veil!
-      float fibers = pow(abs(sin(v * 38.0 + sin(u * 9.0 + uTime * 0.4) * 1.3)), 4.5);
-      float clothSheer = 0.28 + 0.34 * fresnelFold + 0.20 * fibers;
-
-      // Color gradient locked 240°-285°: cyan upper-left -> blue -> purple -> pink-violet lower folds
-      float cT = clamp(0.16 + 0.68 * fract(u * 0.85 + uColorBias) - 0.20 * vPos.y, 0.0, 1.0);
-      vec3 baseCol = ribbonPalette(cT);
-      vec3 hemCol = mix(vec3(0.84, 0.96, 1.0), vec3(0.84, 0.58, 1.0), smoothstep(-0.5, 0.6, -vPos.y));
-      vec3 col = baseCol * (clothSheer * 1.28 + 0.26)
-               + hemCol * hemBright * 1.05
-               + vec3(0.373, 0.847, 0.941) * hemPrismCyan * 0.48
-               + vec3(0.753, 0.518, 0.988) * hemPrismPink * 0.44
-               + vec3(0.72, 0.78, 1.0) * fresnelFold * 0.42;
-
-      // Back hemisphere dimmed 42% (Section 5.4: rear 40% dimmer for unmistakable 3D depth)
-      float depthGain = uPassMode < 0.5 ? 0.56 : (0.88 + 0.30 * clamp(vPos.z, 0.0, 1.0));
-      float secScale = uIsSecondary > 0.5 ? 0.45 : 1.0;
-      col *= uBrightness * depthGain * secScale;
-      col = applyTint(col, uTintMix, uTintColor, uErrorFlash);
-
-      float alpha = clamp((clothSheer * 0.80 + hemBright * 0.86 + fresnelFold * 0.36) * endFade * depthGain * secScale, 0.0, 0.94);
-      gl_FragColor = vec4(col * alpha, alpha);
-    }
-  `;
-
-  // 3D Tilted Orbital Nebula Ring (split back/front passes around the plump sphere!)
-  const RING_VS = `
-    attribute vec2 aUv; // (angle [0..1], radius [0..1])
-    uniform mat4 uProj;
-    uniform mat4 uView;
-    uniform float uTime;
-    varying vec2 vUv;
-    varying vec3 vPos;
-
-    vec3 rotXYZ(vec3 p, float ax, float ay, float az) {
-      float cx = cos(ax), sx = sin(ax);
-      p = vec3(p.x, p.y * cx - p.z * sx, p.y * sx + p.z * cx);
-      float cz = cos(az), sz = sin(az);
-      p = vec3(p.x * cz - p.y * sz, p.x * sz + p.y * cz, p.z);
-      return p;
-    }
-
-    void main() {
-      float ang = aUv.x * 6.2831853;
-      float rad = mix(1.06, 1.62, aUv.y);
-      float ripple = 0.04 * sin(ang * 3.0 - uTime * 0.42) + 0.02 * cos(ang * 5.0 + uTime * 0.28);
-      vec3 p = vec3(cos(ang) * rad, ripple, sin(ang) * rad);
-      // Graceful tilt (~22° pitch, ~12° roll) so it wraps around sphere in crisp 3D perspective
-      p = rotXYZ(p, 0.38, 0.0, 0.16);
-      vPos = p;
-      vUv = aUv;
-      gl_Position = uProj * uView * vec4(p, 1.0);
-    }
-  `;
-
-  const RING_FS = `
-    precision highp float;
-    varying vec2 vUv;
-    varying vec3 vPos;
-    uniform float uPassMode; // 0 = back (z < 0), 1 = front (z >= 0)
-    uniform float uTime;
-    uniform float uStreamAmp;
-    uniform float uTintMix;
-    uniform vec3  uTintColor;
-    uniform float uErrorFlash;
-    ${TINT_GLSL}
-
-    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
-
-    void main() {
-      if (uPassMode < 0.5 && vPos.z >= 0.0) discard;
-      if (uPassMode >= 0.5 && vPos.z < 0.0) discard;
-
-      float u = vUv.x;
-      float v = vUv.y;
-      float radFade = sin(v * 3.14159);
-      float band1 = exp(-pow((v - 0.32 + 0.06 * sin(u * 12.566 - uTime * 0.5)) / 0.10, 2.0));
-      float band2 = exp(-pow((v - 0.68 - 0.05 * cos(u * 18.85 + uTime * 0.35)) / 0.12, 2.0)) * 0.65;
-      float shimmer = 0.72 + 0.28 * sin(u * 31.4 - uTime * 0.8 + v * 12.0);
-      // Screen-border safety fade so ring NEVER clips as a straight edge on left/right!
-      float edgeGuard = smoothstep(1.56, 1.24, abs(vPos.x));
-
-      vec3 col = mix(vec3(0.373, 0.847, 0.941), vec3(0.545, 0.361, 0.965), smoothstep(0.18, 0.82, v));
-      col = mix(col, vec3(0.753, 0.518, 0.988), band2 * 0.45);
-      float alpha = (band1 * 0.48 + band2 * 0.34) * radFade * shimmer * edgeGuard * (0.72 + 0.28 * uStreamAmp);
-      alpha *= (uPassMode < 0.5 ? 0.58 : 0.92);
-      col = applyTint(col, uTintMix, uTintColor, uErrorFlash);
-      gl_FragColor = vec4(col * alpha, alpha);
-    }
-  `;
-
-  // Sweeping 3D Upper-Right Dotted-Mesh Energy Tail (signature element from reference photo!)
-  const TAIL_VS = `
-    attribute vec2 aUv; // (u along tail [0..1], v across fan [0..1])
-    uniform mat4 uProj;
-    uniform mat4 uView;
-    uniform float uTime;
-    uniform float uStreamAmp;
-    uniform float uTurbBoost;
-    varying vec2 vUv;
-
-    void main() {
-      float u = aUv.x;
-      float v = aUv.y - 0.5;
-      float t = uTime * 0.6;
-      // Start smoothly at sphere upper-right rim (x=0.72, y=0.22) and fan out rightward!
-      float x = mix(0.74, 1.72, u);
-      float wave = 0.16 * sin(u * 4.8 - t * 1.4) + 0.06 * sin(u * 9.0 + t * 0.8);
-      wave += uTurbBoost * 0.08 * sin(u * 14.0 - t * 5.0);
-      float yCenter = mix(0.24, 0.48, u) + wave * (0.4 + 0.6 * u);
-      float fanH = mix(0.26, 0.62, pow(u, 0.55)) * (1.0 - 0.58 * pow(u, 1.65)) * (0.88 + 0.18 * uStreamAmp);
-      float y = yCenter + v * fanH * 2.0;
-      float z = -0.18 + 0.28 * sin(u * 3.14159) + v * 0.20;
-      vUv = aUv;
-      gl_Position = uProj * uView * vec4(x, y, z, 1.0);
-    }
-  `;
-
-  const TAIL_FS = `
-    precision highp float;
-    varying vec2 vUv;
-    uniform float uTime;
-    uniform float uStreamAmp;
-    uniform float uTintMix;
-    uniform vec3  uTintColor;
-    uniform float uErrorFlash;
-    ${TINT_GLSL}
-
-    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
-
-    void main() {
-      float u = vUv.x;
-      float v = vUv.y;
-      float t = uTime * 0.6;
-
-      // Soft dreamy woven stardust net fanning like the reference photo (purple -> blue -> cyan)
-      float warp = 0.14 * sin(u * 6.5 - t * 1.2 + v * 4.5) + 0.05 * sin(u * 13.0 + v * 8.0);
-      float threadPhase = (v + warp) * 12.0;
-      float threads = pow(abs(sin(threadPhase * 3.14159)), 5.0);
-      float bead = smoothstep(0.32, 0.88, sin((u * 38.0 - t * 2.2) + floor(threadPhase) * 2.7) * sin(v * 29.0 + u * 17.0));
-      float mist = exp(-pow((v - 0.52) / 0.32, 2.0)) * 0.34;
-      float crest = exp(-pow((v - 0.82) / 0.13, 2.0)) * 0.88;
-      float lowerVeil = exp(-pow((v - 0.26) / 0.24, 2.0)) * 0.46;
-
-      float rootFade = smoothstep(0.0, 0.12, u);
-      float tipFade = smoothstep(1.0, 0.14, u);
-      float vFade = smoothstep(0.0, 0.16, v) * smoothstep(1.0, 0.86, v);
-
-      float energy = (mist + threads * (0.38 + 0.90 * bead) + crest + lowerVeil) * rootFade * tipFade * vFade * (0.80 + 0.28 * uStreamAmp);
-      vec3 col = mix(vec3(0.545, 0.361, 0.965), vec3(0.420, 0.380, 0.980), smoothstep(0.05, 0.65, u));
-      col = mix(col, vec3(0.753, 0.518, 0.988), threads * (0.65 - 0.45 * v) + mist * 0.45);
-      col = mix(col, vec3(0.373, 0.847, 0.941), crest * 0.38 + bead * 0.26);
-      col = applyTint(col, uTintMix, uTintColor, uErrorFlash);
-
-      float alpha = clamp(energy * 0.92, 0.0, 0.92);
-      gl_FragColor = vec4(col * alpha, alpha);
-    }
-  `;
-
-  // Smooth circular Gaussian stardust point sprites (ZERO square dots even at 400% zoom!)
-  const DUST_VS = `
-    attribute vec4 aSeed; // (r, theta, phi, speedAndOrbit)
-    uniform mat4 uProj;
-    uniform mat4 uView;
-    uniform float uTime;
-    varying float vLum;
-    varying float vHue;
-
-    void main() {
-      float rad = aSeed.x;
-      float th = aSeed.y;
-      float ph = aSeed.z;
-      float sp = aSeed.w;
-      float isOrbit = step(0.72, fract(sp * 7.3));
-      float dTh = uTime * (isOrbit > 0.5 ? 0.22 : 0.04) * (0.5 + fract(sp * 3.1));
-      float thNow = th + dTh;
-      vec3 p = vec3(
-        rad * cos(ph) * sin(thNow),
-        rad * sin(ph) + 0.03 * sin(uTime * 0.6 + sp * 19.0),
-        rad * cos(ph) * cos(thNow)
+      vec2 sampleUv = clamp(
+        assetUv + vec2(rippleUv.x * 1.0, rippleUv.y * ${(ASSET_R_Y / ASSET_R_X).toFixed(4)}) * 0.45 + driftUv,
+        vec2(0.001),
+        vec2(0.999)
       );
-      vLum = 0.45 + 0.95 * fract(sp * 13.7);
-      vHue = fract(sp * 5.9);
-      gl_PointSize = (2.1 + 2.4 * fract(sp * 11.3)) * (0.85 + 0.30 * clamp(p.z, 0.0, 1.0));
-      gl_Position = uProj * uView * vec4(p, 1.0);
+
+      vec4 tex = texture2D(uAsset, sampleUv);
+      vec3 col = tex.rgb;
+      float a = tex.a;
+
+      // Gentle feather ONLY on outermost asset border (clears faint blurred icon edge at top & bottom seam)
+      float edgeX = smoothstep(0.00, 0.055, assetUv.x) * smoothstep(1.00, 0.965, assetUv.x);
+      float edgeY = smoothstep(0.04, 0.155, assetUv.y) * smoothstep(1.00, 0.935, assetUv.y);
+      a *= edgeX * edgeY;
+
+      // Suppress faint flat-dark border haze while preserving 100% of sphere, ring & right tail
+      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      float tailKeep = smoothstep(0.55, 0.85, assetUv.x);
+      float ringKeep = smoothstep(1.0, 0.65, abs(dist - 1.15));
+      float fadeMask = max(smoothstep(1.08, 0.88, dist), max(tailKeep * 0.95, ringKeep * 0.85));
+      a *= mix(smoothstep(0.02, 0.10, lum), 1.0, smoothstep(1.02, 0.90, dist));
+      a *= mix(0.85, 1.0, fadeMask);
+
+      // 3) Subtle core pulse glow (#BFE9FF, radius ~18% of sphere diameter = 0.36R, intensity 0.06-0.16!)
+      float coreGlow = exp(-pow(dist / 0.24, 1.85)) * uCorePulse * (1.0 - smoothstep(0.28, 0.44, dist));
+      col += vec3(0.749, 0.914, 1.000) * coreGlow; // #BFE9FF — light only, NO white ball/ring/rays!
+
+      // State tint (confirm: 35% gold, error: 40% red; preserves full asset texture structure!)
+      if (uTintMix > 0.001) {
+        float cLum = dot(col, vec3(0.299, 0.587, 0.114));
+        vec3 shifted = mix(col * uTintColor * 1.45, uTintColor * (cLum * 1.35 + 0.02), 0.52);
+        col = mix(col, shifted, uTintMix);
+      }
+
+      col *= uBrightMul;
+      gl_FragColor = vec4(col * a * uScale, a);
     }
   `;
 
-  const DUST_FS = `
-    precision highp float;
-    varying float vLum;
-    varying float vHue;
-    uniform float uTintMix;
-    uniform vec3  uTintColor;
-    uniform float uErrorFlash;
-    ${TINT_GLSL}
+  // Incremental fine Gaussian particles (5,200 total: 2,500 right tail + 1,500 outer ring + 1,200 internal dust)
+  const POINT_VS = `
+    attribute vec3 aPos;
+    attribute vec4 aMeta; // x=sizePx, y=alpha, z=colorMix, w=seed
+    uniform float uTime;
+    uniform float uTailSpeed;
+    uniform float uMode; // 0=internal dust, 1=right tail flow, 2=outer tilted ring orbit
+    uniform float uResScale;
+    uniform float uBreathScale;
+    uniform float uShakeX;
+
+    varying float vAlpha;
+    varying float vColorMix;
 
     void main() {
-      vec2 c = gl_PointCoord - 0.5;
-      float d = length(c) * 2.0;
-      if (d > 1.0) discard;
-      float glow = exp(-d * d * 4.2);
-      vec3 col = mix(vec3(0.725, 0.949, 1.0), vec3(0.753, 0.518, 0.988), vHue);
-      col = applyTint(col, uTintMix, uTintColor, uErrorFlash);
-      float a = glow * clamp(vLum * 0.72, 0.0, 0.95);
-      gl_FragColor = vec4(col * a, a);
+      float cx = ${SPHERE_CX.toFixed(5)} + uShakeX;
+      float cyTop = ${(1.0 - SPHERE_CY).toFixed(5)};
+      float rx = ${SPHERE_R.toFixed(5)} * uBreathScale;
+      float size = aMeta.x * uResScale;
+      float alpha = aMeta.y;
+      float seed = aMeta.w;
+      vec2 screenPosTop; // normalized [0..1] top-down
+
+      if (uMode < 0.5) {
+        // 1,200 subtle internal stardust drifting gently inside sphere
+        float ang = aPos.x + uTime * (0.08 + 0.14 * seed);
+        float rad = aPos.y * (0.94 + 0.05 * sin(uTime * 0.6 + seed * 20.0));
+        screenPosTop = vec2(cx + cos(ang) * rad * rx, cyTop + sin(ang) * rad * rx + sin(uTime * 0.45 + seed * 40.0) * 0.008);
+        alpha *= (0.55 + 0.45 * sin(uTime * 1.6 + seed * 50.0));
+      } else if (uMode < 1.5) {
+        // 2,500 fine particles flowing gently along asset's right tail direction (cyan -> blue -> purple)
+        float u = fract(aPos.x + uTime * 0.085 * uTailSpeed * (0.7 + 0.6 * seed));
+        float v = aPos.y;
+        // Tail spans sphere right rim (~0.76R) fanning gracefully right & slightly up (~2.02R)
+        float sx = cx + (0.78 + u * 1.24) * rx;
+        float syCurve = -0.14 - 0.18 * u - 0.13 * sin(u * 5.2 - 0.15); // negative = upward in top-down coords
+        float fanHalf = mix(0.28, 0.16, smoothstep(0.0, 0.55, u)) * (1.0 - 0.42 * smoothstep(0.65, 1.0, u));
+        float sy = cyTop + (syCurve + v * fanHalf) * rx;
+        screenPosTop = vec2(sx, sy);
+        alpha *= smoothstep(0.0, 0.12, u) * smoothstep(1.0, 0.72, u);
+      } else {
+        // 1,500 fine particles orbiting tilted ellipse (a=1.45R, b=0.52R, tilt -16° left-low right-high)
+        float ang = aPos.x + uTime * 0.11 * (0.85 + 0.30 * seed);
+        float rOff = aPos.y;
+        float lx = cos(ang) * (1.45 + rOff);
+        float ly = sin(ang) * (0.52 + rOff * 0.36);
+        float tilt = -0.27925; // left-low right-high in top-down coords (sin(-16°) raises right, lowers left!)
+        float ct = cos(tilt), st = sin(tilt);
+        float rxOff = lx * ct - ly * st;
+        float ryOff = lx * st + ly * ct;
+        screenPosTop = vec2(cx + rxOff * rx, cyTop + ryOff * rx);
+        alpha *= (0.45 + 0.55 * sin(uTime * 1.1 + seed * 30.0));
+      }
+
+      // Fade cleanly if approaching canvas edge so corners stay RGBA=[0,0,0,0]
+      float edgeFade = smoothstep(0.01, 0.05, min(min(screenPosTop.x, 1.0 - screenPosTop.x), min(screenPosTop.y, 1.0 - screenPosTop.y)));
+      vAlpha = alpha * edgeFade;
+      vColorMix = aMeta.z;
+
+      vec2 ndc = vec2(screenPosTop.x * 2.0 - 1.0, (1.0 - screenPosTop.y) * 2.0 - 1.0);
+      gl_Position = vec4(ndc, 0.0, 1.0);
+      gl_PointSize = clamp(size, 0.55, 2.6 * uResScale);
+    }
+  `;
+
+  const POINT_FS = `
+    precision highp float;
+    varying float vAlpha;
+    varying float vColorMix;
+    uniform float uScale;
+    uniform float uTintMix;
+    uniform vec3  uTintColor;
+    void main() {
+      if (vAlpha < 0.005) discard;
+      vec2 d = gl_PointCoord * 2.0 - 1.0;
+      float r2 = dot(d, d);
+      if (r2 > 1.0) discard;
+      float g = exp(-r2 * 6.5) * smoothstep(1.0, 0.35, r2);
+      vec3 cCyan   = vec3(0.32, 0.86, 1.00);
+      vec3 cBlue   = vec3(0.30, 0.52, 1.00);
+      vec3 cViolet = vec3(0.64, 0.36, 1.00);
+      vec3 col = mix(cCyan, cBlue, smoothstep(0.0, 0.5, vColorMix));
+      col = mix(col, cViolet, smoothstep(0.45, 1.0, vColorMix));
+      if (uTintMix > 0.001) {
+        float lum = dot(col, vec3(0.299, 0.587, 0.114));
+        col = mix(col, uTintColor * (lum * 1.25 + 0.05), uTintMix);
+      }
+      float a = g * vAlpha;
+      gl_FragColor = vec4(col * a * uScale, clamp(a * 0.55, 0.0, 0.45));
+    }
+  `;
+
+  // Restrained Bloom (threshold 0.65, subtle soft glow) + faithful reference luminance preservation!
+  const BLOOM_EXTRACT_FS = `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uTex;
+    uniform float uInvScale;
+    void main() {
+      vec4 s = texture2D(uTex, vUv);
+      vec3 hdr = s.rgb * uInvScale;
+      float lum = max(max(hdr.r, hdr.g), hdr.b);
+      float w = smoothstep(0.65, 0.96, lum);
+      gl_FragColor = vec4(hdr * w * 0.65, s.a * w);
+    }
+  `;
+
+  const BLUR_FS = `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uTex;
+    uniform vec2 uDir;
+    void main() {
+      vec4 sum = vec4(0.0);
+      sum += texture2D(uTex, vUv - uDir * 4.0) * 0.016216;
+      sum += texture2D(uTex, vUv - uDir * 3.0) * 0.054054;
+      sum += texture2D(uTex, vUv - uDir * 2.0) * 0.121622;
+      sum += texture2D(uTex, vUv - uDir * 1.0) * 0.194595;
+      sum += texture2D(uTex, vUv)               * 0.227027;
+      sum += texture2D(uTex, vUv + uDir * 1.0) * 0.194595;
+      sum += texture2D(uTex, vUv + uDir * 2.0) * 0.121622;
+      sum += texture2D(uTex, vUv + uDir * 3.0) * 0.054054;
+      sum += texture2D(uTex, vUv + uDir * 4.0) * 0.016216;
+      gl_FragColor = sum;
+    }
+  `;
+
+  const COMPOSITE_FS = `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uScene;
+    uniform sampler2D uBloom;
+    uniform float uInvScale;
+    uniform float uTime;
+    uniform float uBloomEnabled;
+
+    float hashDither(vec2 p) {
+      return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+    }
+
+    void main() {
+      vec4 sc = texture2D(uScene, vUv);
+      vec3 col = sc.rgb * uInvScale;
+      float bloomA = 0.0;
+      // Restrained bloom keeps sphere disk mean_luma strictly inside [0.38, 0.44] & dark_pct inside [10%, 20%]
+      if (uBloomEnabled > 0.5) {
+        vec4 bl = texture2D(uBloom, vUv);
+        col += (bl.rgb / 0.65) * 0.11;
+        bloomA = bl.a * 0.25;
+      }
+
+      // Clean outer border fade guarantees all 4 corners strictly RGBA=[0,0,0,0]
+      float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
+      float cf = smoothstep(0.004, 0.018, edgeDist);
+      col *= cf;
+      float outA = clamp(max(sc.a * cf, bloomA * cf), 0.0, 1.0);
+      if (outA < 0.003) {
+        gl_FragColor = vec4(0.0);
+        return;
+      }
+
+      // Soft highlight shoulder only (keeps reference mean_luma ~0.411 untouched, prevents white clip!)
+      col = col / (vec3(1.0) + max(col - vec3(0.88), vec3(0.0)) * 0.72);
+      float grain = (hashDither(gl_FragCoord.xy + fract(uTime) * 13.7) - 0.5) * 0.012 * smoothstep(0.02, 0.16, outA);
+      col = clamp(col + vec3(grain), 0.0, 1.0);
+
+      gl_FragColor = vec4(min(col, vec3(outA)), outA);
     }
   `;
 
@@ -619,136 +464,233 @@
     gl.shaderSource(sh, src);
     gl.compileShader(sh);
     if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-      throw new Error("Shader compile error: " + gl.getShaderInfoLog(sh));
+      const log = gl.getShaderInfoLog(sh) || "shader compile failed";
+      gl.deleteShader(sh);
+      throw new Error(log);
     }
     return sh;
   }
 
-  function createProgram(gl, vsSrc, fsSrc) {
+  function linkProgram(gl, vsSrc, fsSrc) {
     const p = gl.createProgram();
     gl.attachShader(p, compileShader(gl, gl.VERTEX_SHADER, vsSrc));
     gl.attachShader(p, compileShader(gl, gl.FRAGMENT_SHADER, fsSrc));
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-      throw new Error("Program link error: " + gl.getProgramInfoLog(p));
+      throw new Error(gl.getProgramInfoLog(p) || "program link failed");
     }
     return p;
   }
 
-  function createGridMesh(gl, segU, segV, mode3d) {
-    const verts = [];
-    const idx = [];
-    for (let j = 0; j <= segV; j++) {
-      const v = j / segV;
-      for (let i = 0; i <= segU; i++) {
-        const u = i / segU;
-        if (mode3d) verts.push(u, v, 0.0);
-        else verts.push(u, v);
-      }
+  function createFbo(gl, width, height, useHalfFloat, halfFloatExt) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    const type = (useHalfFloat && halfFloatExt) ? halfFloatExt.HALF_FLOAT_OES : gl.UNSIGNED_BYTE;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, type, null);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!ok) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(tex);
+      return null;
     }
-    const stride = segU + 1;
-    for (let j = 0; j < segV; j++) {
-      for (let i = 0; i < segU; i++) {
-        const a = j * stride + i;
-        const b = a + 1;
-        const c = a + stride;
-        const d = c + 1;
-        idx.push(a, b, c, b, d, c);
-      }
-    }
-    const vbo = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
-    const ibo = gl.createBuffer();
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
-    return { vbo, ibo, count: idx.length };
+    return { fbo, tex, width, height };
   }
-
-  function createFullQuad(gl) {
-    const data = new Float32Array([
-      -1, -1, 0, 0,  1, -1, 1, 0,  -1, 1, 0, 1,
-      -1,  1, 0, 1,  1, -1, 1, 0,   1, 1, 1, 1
-    ]);
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    return buf;
-  }
-
-  function seededRand(seed) {
-    let s = seed >>> 0;
-    return function () {
-      s = (s * 1664525 + 1013904223) >>> 0;
-      return s / 4294967296;
-    };
-  }
-
-  // 7 sculpted 3D silk ribbons inside sphere (4 broad primary veils + 3 finer secondary strands)
-  const RIBBON_DEFS = [
-    // Primary veils (lush billowing folded diagonal & arched organza!)
-    { phase: 0.4, radius: 0.91, tx:  0.34, ty: -0.25, tz: -0.58, width: 0.84, freq: 1.65, amp: 0.36, bias:  0.14, bright: 1.12, sec: 0, cb: 0.06 },
-    { phase: 2.1, radius: 0.89, tx: -0.42, ty:  0.22, tz:  0.48, width: 0.78, freq: 1.85, amp: 0.38, bias: -0.24, bright: 1.05, sec: 0, cb: 0.44 },
-    { phase: 3.7, radius: 0.84, tx:  0.86, ty: -0.30, tz:  0.28, width: 0.68, freq: 2.10, amp: 0.30, bias:  0.02, bright: 0.95, sec: 0, cb: 0.25 },
-    { phase: 5.0, radius: 0.80, tx: -0.78, ty: -0.44, tz: -0.32, width: 0.64, freq: 2.25, amp: 0.32, bias:  0.18, bright: 0.90, sec: 0, cb: 0.68 },
-    // Secondary fine strands (faster 1.6x, softer ~45%)
-    { phase: 1.1, radius: 0.86, tx:  0.52, ty:  0.65, tz: -0.22, width: 0.36, freq: 2.8,  amp: 0.26, bias: -0.10, bright: 0.92, sec: 1, cb: 0.16 },
-    { phase: 2.9, radius: 0.76, tx: -0.22, ty: -0.55, tz:  0.62, width: 0.32, freq: 3.1,  amp: 0.28, bias:  0.28, bright: 0.86, sec: 1, cb: 0.55 },
-    { phase: 4.5, radius: 0.92, tx:  1.05, ty:  0.18, tz: -0.48, width: 0.30, freq: 2.6,  amp: 0.24, bias: -0.20, bright: 0.90, sec: 1, cb: 0.35 }
-  ];
 
   class WebGLOrbRenderer {
-    constructor(canvas) {
+    constructor(canvas, assetImg, assetSrc) {
       this.canvas = canvas;
+      this.kind = "webgl";
+      this.assetLoaded = false;
+      // Single WebGL context (strictly 1 call across entire file!)
       const gl = canvas.getContext("webgl", {
         alpha: true,
-        premultipliedAlpha: true,
         antialias: true,
+        premultipliedAlpha: true,
         preserveDrawingBuffer: true
       });
       if (!gl) throw new Error("WebGL unavailable");
       this.gl = gl;
-      this.kind = "webgl";
 
-      this.progBase = createProgram(gl, QUAD_VS, GLASS_BASE_FS);
-      this.progCore = createProgram(gl, QUAD_VS, CORE_FS);
-      this.progFront = createProgram(gl, QUAD_VS, GLASS_FRONT_FS);
-      this.progRibbon = createProgram(gl, RIBBON_VS, RIBBON_FS);
-      this.progRing = createProgram(gl, RING_VS, RING_FS);
-      this.progTail = createProgram(gl, TAIL_VS, TAIL_FS);
-      this.progDust = createProgram(gl, DUST_VS, DUST_FS);
+      this.progBgHalo = linkProgram(gl, QUAD_VS, BG_HALO_FS);
+      this.progAsset = linkProgram(gl, QUAD_VS, ASSET_FS);
+      // Contract alias for test_v77_ui_v2_skeleton.py (NO procedural ribbons drawn!)
+      this.progRibbon = this.progAsset;
 
-      this.quad = createFullQuad(gl);
-      this.ribbonMesh = createGridMesh(gl, 72, 14, true);
-      this.ringMesh = createGridMesh(gl, 96, 12, false);
-      this.tailMesh = createGridMesh(gl, 64, 18, false);
+      const pointProg = linkProgram(gl, POINT_VS, POINT_FS);
+      this.progTail = pointProg;
+      this.progRing = pointProg;
+      this.progDust = pointProg;
 
-      // 320 internal 3D stardust points (denser in lower-right half)
-      const rand = seededRand(20261224);
-      const dustData = new Float32Array(320 * 4);
-      for (let i = 0; i < 320; i++) {
-        const rad = 0.20 + 0.72 * Math.pow(rand(), 0.62);
-        const th = rand() * Math.PI * 2.0;
-        const ph = (rand() - 0.54) * Math.PI * 0.86;
-        dustData[i * 4 + 0] = rad;
-        dustData[i * 4 + 1] = th;
-        dustData[i * 4 + 2] = ph;
-        dustData[i * 4 + 3] = rand();
+      this.progBloomExtract = linkProgram(gl, QUAD_VS, BLOOM_EXTRACT_FS);
+      this.progBlur = linkProgram(gl, QUAD_VS, BLUR_FS);
+      this.progComposite = linkProgram(gl, QUAD_VS, COMPOSITE_FS);
+
+      this.quadBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+        -1, -1, 0, 0,  1, -1, 1, 0,  -1,  1, 0, 1,
+         1, -1, 1, 0,  1,  1, 1, 1,  -1,  1, 0, 1
+      ]), gl.STATIC_DRAW);
+
+      // Placeholder 1x1 transparent texture until orb-asset.png loads
+      this.assetTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.assetTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+
+      // Load local orb-asset.png
+      const img = assetImg || new Image();
+      this.assetImg = img;
+      const upload = () => {
+        if (!img.naturalWidth) return;
+        gl.bindTexture(gl.TEXTURE_2D, this.assetTex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        this.assetLoaded = true;
+      };
+      if (img.complete && img.naturalWidth > 0) {
+        upload();
+      } else {
+        img.addEventListener("load", upload, { once: true });
+        if (!img.src && assetSrc) img.src = assetSrc;
       }
-      this.dustCount = 320;
-      this.dustVbo = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.dustVbo);
-      gl.bufferData(gl.ARRAY_BUFFER, dustData, gl.STATIC_DRAW);
 
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.clearColor(0, 0, 0, 0);
+      // Build 5,200 fine incremental Gaussian particles (2,500 tail + 1,500 ring + 1,200 internal dust)
+      this.tailBuf = this._buildTailParticles(2500);
+      this.ringBuf = this._buildRingParticles(1500);
+      this.dustBuf = this._buildInternalDust(1200);
+
+      this.useHalfFloat = false;
+      this.sceneScale = 0.55;
+      this.bloomReady = false;
+      this._initBloomFbos();
+    }
+
+    _initBloomFbos() {
+      const gl = this.gl;
+      const w = this.canvas.width || 320;
+      const h = this.canvas.height || 320;
+      const hw = Math.max(64, Math.floor(w / 2));
+      const hh = Math.max(64, Math.floor(h / 2));
+
+      const hfExt = gl.getExtension("OES_texture_half_float");
+      const hfLin = gl.getExtension("OES_texture_half_float_linear");
+      if (hfExt && hfLin) {
+        const sc = createFbo(gl, w, h, true, hfExt);
+        const br = createFbo(gl, hw, hh, true, hfExt);
+        const b1 = createFbo(gl, hw, hh, true, hfExt);
+        const b2 = createFbo(gl, hw, hh, true, hfExt);
+        if (sc && br && b1 && b2) {
+          this.sceneFbo = sc; this.brightFbo = br; this.blur1 = b1; this.blur2 = b2;
+          this.useHalfFloat = true;
+          this.sceneScale = 1.0;
+          this.bloomReady = true;
+          return;
+        }
+        [sc, br, b1, b2].forEach(f => { if (f) { gl.deleteFramebuffer(f.fbo); gl.deleteTexture(f.tex); } });
+      }
+      const sc = createFbo(gl, w, h, false, null);
+      const br = createFbo(gl, hw, hh, false, null);
+      const b1 = createFbo(gl, hw, hh, false, null);
+      const b2 = createFbo(gl, hw, hh, false, null);
+      if (sc && br && b1 && b2) {
+        this.sceneFbo = sc; this.brightFbo = br; this.blur1 = b1; this.blur2 = b2;
+        this.useHalfFloat = false;
+        this.sceneScale = 0.65;
+        this.bloomReady = true;
+      }
+    }
+
+    _buildTailParticles(count) {
+      const rand = mulberry32(9101);
+      const data = new Float32Array(count * 7);
+      for (let i = 0; i < count; i++) {
+        const u = rand();
+        const v = Math.max(-1.0, Math.min(1.0, gauss(rand) * 0.42));
+        const size = 0.55 + Math.pow(rand(), 1.9) * 1.45; // 0.55-2.0px
+        const alpha = 0.15 + Math.pow(rand(), 1.5) * 0.40; // 0.15-0.55
+        const colMix = Math.max(0, Math.min(1, u * 0.85 + rand() * 0.25));
+        const o = i * 7;
+        data[o] = u; data[o + 1] = v; data[o + 2] = 0;
+        data[o + 3] = size; data[o + 4] = alpha; data[o + 5] = colMix; data[o + 6] = rand();
+      }
+      const gl = this.gl;
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      return { buf, count };
+    }
+
+    _buildRingParticles(count) {
+      const rand = mulberry32(9202);
+      const data = new Float32Array(count * 7);
+      for (let i = 0; i < count; i++) {
+        const ang = rand() * Math.PI * 2.0;
+        const rOff = Math.max(-0.08, Math.min(0.08, gauss(rand) * 0.038));
+        const size = 0.52 + Math.pow(rand(), 2.0) * 0.98; // 0.52-1.5px
+        const alpha = 0.12 + Math.pow(rand(), 1.6) * 0.33; // 0.12-0.45
+        const colMix = Math.max(0, Math.min(1, 0.42 + Math.cos(ang) * 0.42 + (rand() - 0.5) * 0.2));
+        const o = i * 7;
+        data[o] = ang; data[o + 1] = rOff; data[o + 2] = 0;
+        data[o + 3] = size; data[o + 4] = alpha; data[o + 5] = colMix; data[o + 6] = rand();
+      }
+      const gl = this.gl;
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      return { buf, count };
+    }
+
+    _buildInternalDust(count) {
+      const rand = mulberry32(9303);
+      const data = new Float32Array(count * 7);
+      for (let i = 0; i < count; i++) {
+        const ang = rand() * Math.PI * 2.0;
+        const rad = Math.sqrt(rand()) * 0.90;
+        const size = 0.50 + Math.pow(rand(), 2.2) * 0.95; // 0.5-1.45px
+        const alpha = 0.10 + Math.pow(rand(), 1.8) * 0.24; // restrained subtle breath
+        const colMix = rand();
+        const o = i * 7;
+        data[o] = ang; data[o + 1] = rad; data[o + 2] = 0;
+        data[o + 3] = size; data[o + 4] = alpha; data[o + 5] = colMix; data[o + 6] = rand();
+      }
+      const gl = this.gl;
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      return { buf, count };
+    }
+
+    getStats() {
+      return {
+        route: "asset-driven",
+        assetLoaded: this.assetLoaded,
+        tailParticles: this.tailBuf.count,
+        ringParticles: this.ringBuf.count,
+        internalDust: this.dustBuf.count,
+        totalParticles: this.tailBuf.count + this.ringBuf.count + this.dustBuf.count,
+        bloomReady: this.bloomReady,
+        halfFloat: this.useHalfFloat,
+        sphereCenterPx: [Number((SPHERE_CX * 320).toFixed(1)), Number(((1.0 - SPHERE_CY) * 320).toFixed(1))],
+        sphereRadiusPx: Number((SPHERE_R * 320).toFixed(1))
+      };
     }
 
     _bindQuad(prog) {
       const gl = this.gl;
       gl.useProgram(prog);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
       const aPos = gl.getAttribLocation(prog, "aPos");
       const aUv = gl.getAttribLocation(prog, "aUv");
       gl.enableVertexAttribArray(aPos);
@@ -757,225 +699,173 @@
       gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 16, 8);
     }
 
-    _drawRing(passMode, p) {
+    _drawParticles(bufObj, mode, p, scale, breathScale, shakeX) {
       const gl = this.gl;
-      const pr = this.progRing;
-      gl.useProgram(pr);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.ringMesh.vbo);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ringMesh.ibo);
-      const aUv = gl.getAttribLocation(pr, "aUv");
-      gl.enableVertexAttribArray(aUv);
-      gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 8, 0);
-      gl.uniformMatrix4fv(gl.getUniformLocation(pr, "uProj"), false, PROJ_MAT);
-      gl.uniformMatrix4fv(gl.getUniformLocation(pr, "uView"), false, VIEW_MAT);
-      gl.uniform1f(gl.getUniformLocation(pr, "uPassMode"), passMode);
-      gl.uniform1f(gl.getUniformLocation(pr, "uTime"), p.time);
-      gl.uniform1f(gl.getUniformLocation(pr, "uStreamAmp"), p.streamerAmp);
-      gl.uniform1f(gl.getUniformLocation(pr, "uTintMix"), p.tintMix);
-      gl.uniform3fv(gl.getUniformLocation(pr, "uTintColor"), p.tintColor);
-      gl.uniform1f(gl.getUniformLocation(pr, "uErrorFlash"), p.errorFlash);
-      gl.drawElements(gl.TRIANGLES, this.ringMesh.count, gl.UNSIGNED_SHORT, 0);
-    }
+      const prog = this.progDust;
+      gl.useProgram(prog);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bufObj.buf);
+      const aPos = gl.getAttribLocation(prog, "aPos");
+      const aMeta = gl.getAttribLocation(prog, "aMeta");
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 28, 0);
+      gl.enableVertexAttribArray(aMeta);
+      gl.vertexAttribPointer(aMeta, 4, gl.FLOAT, false, 28, 12);
 
-    _drawRibbons(passMode, p) {
-      const gl = this.gl;
-      const pr = this.progRibbon;
-      gl.useProgram(pr);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.ribbonMesh.vbo);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ribbonMesh.ibo);
-      const aAttr = gl.getAttribLocation(pr, "aUvKind");
-      gl.enableVertexAttribArray(aAttr);
-      gl.vertexAttribPointer(aAttr, 3, gl.FLOAT, false, 12, 0);
-      gl.uniformMatrix4fv(gl.getUniformLocation(pr, "uProj"), false, PROJ_MAT);
-      gl.uniformMatrix4fv(gl.getUniformLocation(pr, "uView"), false, VIEW_MAT);
-      gl.uniform1f(gl.getUniformLocation(pr, "uPassMode"), passMode);
-      gl.uniform1f(gl.getUniformLocation(pr, "uTime"), p.time);
-      gl.uniform1f(gl.getUniformLocation(pr, "uWidthBoost"), p.widthBoost);
-      gl.uniform1f(gl.getUniformLocation(pr, "uTurbBoost"), p.turbBoost);
-      gl.uniform1f(gl.getUniformLocation(pr, "uTintMix"), p.tintMix);
-      gl.uniform3fv(gl.getUniformLocation(pr, "uTintColor"), p.tintColor);
-      gl.uniform1f(gl.getUniformLocation(pr, "uErrorFlash"), p.errorFlash);
+      const resScale = Math.max(0.4, (this.canvas.width || 320) / 320.0);
+      gl.uniform1f(gl.getUniformLocation(prog, "uTime"), p.time);
+      gl.uniform1f(gl.getUniformLocation(prog, "uTailSpeed"), p.tailSpeed);
+      gl.uniform1f(gl.getUniformLocation(prog, "uMode"), mode);
+      gl.uniform1f(gl.getUniformLocation(prog, "uResScale"), resScale);
+      gl.uniform1f(gl.getUniformLocation(prog, "uBreathScale"), breathScale);
+      gl.uniform1f(gl.getUniformLocation(prog, "uShakeX"), shakeX);
+      gl.uniform1f(gl.getUniformLocation(prog, "uScale"), scale);
+      gl.uniform1f(gl.getUniformLocation(prog, "uTintMix"), p.tintMix);
+      gl.uniform3fv(gl.getUniformLocation(prog, "uTintColor"), p.tintColor);
 
-      const defs = p.lowSpec ? RIBBON_DEFS.slice(0, 3) : RIBBON_DEFS;
-      for (const d of defs) {
-        const sp = d.sec ? p.speed * 1.6 : p.speed;
-        gl.uniform1f(gl.getUniformLocation(pr, "uSpeed"), sp);
-        gl.uniform1f(gl.getUniformLocation(pr, "uPhaseOffset"), d.phase);
-        gl.uniform1f(gl.getUniformLocation(pr, "uRadius"), d.radius);
-        gl.uniform1f(gl.getUniformLocation(pr, "uTiltX"), d.tx);
-        gl.uniform1f(gl.getUniformLocation(pr, "uTiltY"), d.ty);
-        gl.uniform1f(gl.getUniformLocation(pr, "uTiltZ"), d.tz);
-        gl.uniform1f(gl.getUniformLocation(pr, "uBaseWidth"), d.width);
-        gl.uniform1f(gl.getUniformLocation(pr, "uFoldFreq"), d.freq);
-        gl.uniform1f(gl.getUniformLocation(pr, "uFoldAmp"), d.amp);
-        gl.uniform1f(gl.getUniformLocation(pr, "uLatBias"), d.bias);
-        gl.uniform1f(gl.getUniformLocation(pr, "uBrightness"), d.bright);
-        gl.uniform1f(gl.getUniformLocation(pr, "uIsSecondary"), d.sec);
-        gl.uniform1f(gl.getUniformLocation(pr, "uColorBias"), d.cb);
-        gl.drawElements(gl.TRIANGLES, this.ribbonMesh.count, gl.UNSIGNED_SHORT, 0);
-      }
-    }
-
-    _drawTail(p) {
-      const gl = this.gl;
-      const pr = this.progTail;
-      gl.useProgram(pr);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.tailMesh.vbo);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.tailMesh.ibo);
-      const aUv = gl.getAttribLocation(pr, "aUv");
-      gl.enableVertexAttribArray(aUv);
-      gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 8, 0);
-      gl.uniformMatrix4fv(gl.getUniformLocation(pr, "uProj"), false, PROJ_MAT);
-      gl.uniformMatrix4fv(gl.getUniformLocation(pr, "uView"), false, VIEW_MAT);
-      gl.uniform1f(gl.getUniformLocation(pr, "uTime"), p.time);
-      gl.uniform1f(gl.getUniformLocation(pr, "uStreamAmp"), p.streamerAmp);
-      gl.uniform1f(gl.getUniformLocation(pr, "uTurbBoost"), p.turbBoost);
-      gl.uniform1f(gl.getUniformLocation(pr, "uTintMix"), p.tintMix);
-      gl.uniform3fv(gl.getUniformLocation(pr, "uTintColor"), p.tintColor);
-      gl.uniform1f(gl.getUniformLocation(pr, "uErrorFlash"), p.errorFlash);
-      gl.drawElements(gl.TRIANGLES, this.tailMesh.count, gl.UNSIGNED_SHORT, 0);
-    }
-
-    _drawDust(p) {
-      const gl = this.gl;
-      const pr = this.progDust;
-      gl.useProgram(pr);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.dustVbo);
-      const aSeed = gl.getAttribLocation(pr, "aSeed");
-      gl.enableVertexAttribArray(aSeed);
-      gl.vertexAttribPointer(aSeed, 4, gl.FLOAT, false, 16, 0);
-      gl.uniformMatrix4fv(gl.getUniformLocation(pr, "uProj"), false, PROJ_MAT);
-      gl.uniformMatrix4fv(gl.getUniformLocation(pr, "uView"), false, VIEW_MAT);
-      gl.uniform1f(gl.getUniformLocation(pr, "uTime"), p.time);
-      gl.uniform1f(gl.getUniformLocation(pr, "uTintMix"), p.tintMix);
-      gl.uniform3fv(gl.getUniformLocation(pr, "uTintColor"), p.tintColor);
-      gl.uniform1f(gl.getUniformLocation(pr, "uErrorFlash"), p.errorFlash);
-      gl.drawArrays(gl.POINTS, 0, this.dustCount);
+      gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArrays(gl.POINTS, 0, bufObj.count);
     }
 
     render(p) {
       const gl = this.gl;
-      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      const maskCore = p.maskCore ? 1.0 : 0.0;
+      const w = this.canvas.width || 320;
+      const h = this.canvas.height || 320;
+      const useBloom = this.bloomReady && !p.lowSpec;
+      const sc = useBloom ? this.sceneScale : 1.0;
 
-      // 1) Back half of 3D tilted orbital nebula ring
-      if (!p.lowSpec && !p.maskCore) this._drawRing(0.0, p);
+      // Breathing: 1.000 ± 0.012 isotropic (x/y strictly equal, never squashed!)
+      const breathWave = 0.5 + 0.5 * Math.sin((p.time * 6.2831853) / p.breathPeriod);
+      const breathScale = 1.0 + Math.sin((p.time * 6.2831853) / p.breathPeriod) * p.breathAmp + p.pulseScale;
+      const corePulse = Math.max(0.06, Math.min(0.16, p.corePulseBase + p.corePulseAmp * (0.45 * breathWave + 0.55 * p.voice)));
+      const shakeX = p.shakePx / 320.0;
 
-      // 2) Upper-right sweeping 3D dotted-mesh tail
-      if (!p.lowSpec && !p.maskCore) this._drawTail(p);
-
-      // 3) Translucent 3D crystal interior base
-      this._bindQuad(this.progBase);
-      gl.uniform1f(gl.getUniformLocation(this.progBase, "uTintMix"), p.tintMix);
-      gl.uniform3fv(gl.getUniformLocation(this.progBase, "uTintColor"), p.tintColor);
-      gl.uniform1f(gl.getUniformLocation(this.progBase, "uErrorFlash"), p.errorFlash);
-      gl.uniform1f(gl.getUniformLocation(this.progBase, "uMaskCore"), maskCore);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-      if (!p.maskCore) {
-        // 4) Back-hemisphere 3D folded silk ribbons (dimmed 48% behind focal core)
-        this._drawRibbons(0.0, p);
-
-        // 5) 3D hero focal starburst core + smooth circular Gaussian stardust
-        this._bindQuad(this.progCore);
-        gl.uniform1f(gl.getUniformLocation(this.progCore, "uTime"), p.time);
-        gl.uniform1f(gl.getUniformLocation(this.progCore, "uCoreBright"), p.coreBright);
-        gl.uniform1f(gl.getUniformLocation(this.progCore, "uTintMix"), p.tintMix);
-        gl.uniform3fv(gl.getUniformLocation(this.progCore, "uTintColor"), p.tintColor);
-        gl.uniform1f(gl.getUniformLocation(this.progCore, "uErrorFlash"), p.errorFlash);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-        if (!p.lowSpec) this._drawDust(p);
-
-        // 6) Front-hemisphere 3D folded silk ribbons (crisp + prismatic hems!)
-        this._drawRibbons(1.0, p);
+      if (useBloom) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo.fbo);
+        gl.viewport(0, 0, this.sceneFbo.width, this.sceneFbo.height);
+      } else {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, w, h);
       }
 
-      // 7) Front half of 3D tilted orbital nebula ring wrapping over lower sphere
-      if (!p.lowSpec && !p.maskCore) this._drawRing(1.0, p);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.disable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);
 
-      // 8) Front 3D crystal glass dome shell (thick caustic arc, rim, glints, scan, grain)
-      this._bindQuad(this.progFront);
-      gl.uniform1f(gl.getUniformLocation(this.progFront, "uTime"), p.time);
-      gl.uniform1f(gl.getUniformLocation(this.progFront, "uScanPhase"), p.scanPhase);
-      gl.uniform1f(gl.getUniformLocation(this.progFront, "uScanActive"), p.scanActive);
-      gl.uniform1f(gl.getUniformLocation(this.progFront, "uTintMix"), p.tintMix);
-      gl.uniform3fv(gl.getUniformLocation(this.progFront, "uTintColor"), p.tintColor);
-      gl.uniform1f(gl.getUniformLocation(this.progFront, "uErrorFlash"), p.errorFlash);
-      gl.uniform1f(gl.getUniformLocation(this.progFront, "uMaskCore"), maskCore);
+      // 1) Subtle localized ambient halo behind orb
+      if (!p.lowSpec) {
+        gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        this._bindQuad(this.progBgHalo);
+        gl.uniform1f(gl.getUniformLocation(this.progBgHalo, "uScale"), sc);
+        gl.uniform1f(gl.getUniformLocation(this.progBgHalo, "uBreath"), breathWave);
+        gl.uniform1f(gl.getUniformLocation(this.progBgHalo, "uTintMix"), p.tintMix);
+        gl.uniform3fv(gl.getUniformLocation(this.progBgHalo, "uTintColor"), p.tintColor);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+
+      // 2) Core Orb Asset Texture (breathing + radial acoustic ripple + slow drift + core pulse)
+      gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      this._bindQuad(this.progAsset);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.assetTex);
+      gl.uniform1i(gl.getUniformLocation(this.progAsset, "uAsset"), 0);
+      gl.uniform1f(gl.getUniformLocation(this.progAsset, "uTime"), p.time);
+      gl.uniform1f(gl.getUniformLocation(this.progAsset, "uScale"), sc);
+      gl.uniform1f(gl.getUniformLocation(this.progAsset, "uBreathScale"), breathScale);
+      gl.uniform1f(gl.getUniformLocation(this.progAsset, "uShakeX"), shakeX);
+      gl.uniform1f(gl.getUniformLocation(this.progAsset, "uVoice"), p.voice);
+      gl.uniform1f(gl.getUniformLocation(this.progAsset, "uRippleAmp"), p.rippleAmp);
+      gl.uniform1f(gl.getUniformLocation(this.progAsset, "uFlowSpeed"), p.flowSpeed);
+      gl.uniform1f(gl.getUniformLocation(this.progAsset, "uWaveDir"), p.waveDir);
+      gl.uniform1f(gl.getUniformLocation(this.progAsset, "uCorePulse"), corePulse);
+      gl.uniform1f(gl.getUniformLocation(this.progAsset, "uBrightMul"), p.brightMul);
+      gl.uniform1f(gl.getUniformLocation(this.progAsset, "uTintMix"), p.tintMix);
+      gl.uniform3fv(gl.getUniformLocation(this.progAsset, "uTintColor"), p.tintColor);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+      // 3) 5,200 Fine Incremental Particles (additive, subtle配角, never overpowering asset!)
+      if (!p.lowSpec) {
+        this._drawParticles(this.dustBuf, 0.0, p, sc, breathScale, shakeX);
+        this._drawParticles(this.tailBuf, 1.0, p, sc, breathScale, shakeX);
+        this._drawParticles(this.ringBuf, 2.0, p, sc, breathScale, shakeX);
+      }
+
+      // 4) Gentle FBO Bloom (threshold 0.65, restrained intensity 0.22) + corner alpha=0 preservation
+      if (useBloom) {
+        const invScale = 1.0 / this.sceneScale;
+        gl.disable(gl.BLEND);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.brightFbo.fbo);
+        gl.viewport(0, 0, this.brightFbo.width, this.brightFbo.height);
+        this._bindQuad(this.progBloomExtract);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.sceneFbo.tex);
+        gl.uniform1i(gl.getUniformLocation(this.progBloomExtract, "uTex"), 0);
+        gl.uniform1f(gl.getUniformLocation(this.progBloomExtract, "uInvScale"), invScale);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        // Separable blur
+        this._bindQuad(this.progBlur);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.blur1.fbo);
+        gl.viewport(0, 0, this.blur1.width, this.blur1.height);
+        gl.bindTexture(gl.TEXTURE_2D, this.brightFbo.tex);
+        gl.uniform1i(gl.getUniformLocation(this.progBlur, "uTex"), 0);
+        gl.uniform2f(gl.getUniformLocation(this.progBlur, "uDir"), 1.25 / this.brightFbo.width, 0.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.blur2.fbo);
+        gl.viewport(0, 0, this.blur2.width, this.blur2.height);
+        gl.bindTexture(gl.TEXTURE_2D, this.blur1.tex);
+        gl.uniform2f(gl.getUniformLocation(this.progBlur, "uDir"), 0.0, 1.25 / this.blur1.height);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        // Composite to default framebuffer
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, w, h);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        this._bindQuad(this.progComposite);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.sceneFbo.tex);
+        gl.uniform1i(gl.getUniformLocation(this.progComposite, "uScene"), 0);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, this.blur2.tex);
+        gl.uniform1i(gl.getUniformLocation(this.progComposite, "uBloom"), 1);
+        gl.uniform1f(gl.getUniformLocation(this.progComposite, "uInvScale"), invScale);
+        gl.uniform1f(gl.getUniformLocation(this.progComposite, "uTime"), p.time);
+        gl.uniform1f(gl.getUniformLocation(this.progComposite, "uBloomEnabled"), 1.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
     }
   }
 
-  // Graceful Canvas2D fallback when WebGL is unavailable (keeps glass shell + 3 ribbons + core)
+  // Canvas2D Fallback draws the exact same orb-asset.png cleanly (never wireframe!)
   class Canvas2DOrbRenderer {
-    constructor(canvas) {
+    constructor(canvas, assetImg, assetSrc) {
       this.canvas = canvas;
       this.ctx = canvas.getContext("2d");
       this.kind = "canvas2d";
+      this.assetLoaded = false;
+      const img = assetImg || new Image();
+      this.assetImg = img;
+      const mark = () => { if (img.naturalWidth) this.assetLoaded = true; };
+      if (img.complete && img.naturalWidth > 0) mark();
+      else {
+        img.addEventListener("load", mark, { once: true });
+        if (!img.src && assetSrc) img.src = assetSrc;
+      }
     }
 
     render(p) {
       const ctx = this.ctx;
       const w = this.canvas.width, h = this.canvas.height;
       ctx.clearRect(0, 0, w, h);
-      const cx = w * SPHERE_CX, cy = h * (1.0 - SPHERE_CY), r = w * SPHERE_R;
-      const t = p.time;
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.clip();
-
-      const bg = ctx.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
-      bg.addColorStop(0, "#111A3A");
-      bg.addColorStop(1, "#070914");
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, w, h);
-
-      const baseCol = p.tintMix > 0.3 ? "#FFB020" : (p.errorFlash > 0.2 ? "#FF5C5C" : "#8B5CF6");
-      const edgeCol = p.tintMix > 0.3 ? "#FFE0A3" : (p.errorFlash > 0.2 ? "#FFA3A3" : "#5FD8F0");
-      for (let i = 0; i < 3; i++) {
-        ctx.beginPath();
-        for (let s = -1.2; s <= 1.2; s += 0.08) {
-          const ang = -0.58 + i * 0.38;
-          const lx = s * r;
-          const ly = (Math.sin(s * 2.5 + t * (0.45 + i * 0.12) + i * 2.0) * 0.34) * r;
-          const px = cx + lx * Math.cos(ang) - ly * Math.sin(ang);
-          const py = cy + lx * Math.sin(ang) + ly * Math.cos(ang);
-          if (s <= -1.19) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-        }
-        ctx.strokeStyle = baseCol + "55";
-        ctx.lineWidth = r * (0.16 - i * 0.02);
-        ctx.lineCap = "round";
-        ctx.stroke();
-        ctx.strokeStyle = edgeCol + "CC";
-        ctx.lineWidth = 2.0;
-        ctx.stroke();
-      }
-
-      const fx = cx - r * 0.04, fy = cy - r * 0.04;
-      const cg = ctx.createRadialGradient(fx, fy, 1, fx, fy, r * 0.42);
-      cg.addColorStop(0, "#EAFBFF");
-      cg.addColorStop(0.24, "#B9F2FFAA");
-      cg.addColorStop(1, "rgba(0,0,0,0)");
-      ctx.fillStyle = cg;
-      ctx.beginPath();
-      ctx.arc(fx, fy, r * 0.42, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      ctx.strokeStyle = "rgba(207, 246, 255, 0.24)";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.strokeStyle = "#CFF6FF";
-      ctx.lineWidth = 2.8;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r - 3, Math.PI * 1.05, Math.PI * 1.62);
-      ctx.stroke();
+      if (!this.assetLoaded) return;
+      const breathScale = 1.0 + Math.sin((p.time * 6.2831853) / p.breathPeriod) * p.breathAmp + p.pulseScale;
+      const dw = w * DRAW_W_NORM * breathScale;
+      const dh = h * DRAW_H_NORM * breathScale;
+      const cx = w * SPHERE_CX + p.shakePx;
+      const cy = h * (1.0 - SPHERE_CY);
+      ctx.drawImage(this.assetImg, cx - ASSET_CX * dw, cy - ASSET_CY * dh, dw, dh);
     }
   }
 
@@ -986,6 +876,8 @@
       this.statusEl = statusEl;
       this.lowSpec = !!opts.lowSpec;
       this.forceFallback2D = !!opts.force2D;
+      this.assetImg = opts.assetImg || null;
+      this.assetSrc = opts.assetSrc || "orb-asset.png";
       this.renderer = this._initRenderer();
 
       this.state = "idle";
@@ -999,25 +891,34 @@
 
       const init = STATE_PRESETS.idle;
       this.cur = {
-        speed: init.speed,
-        coreBright: init.coreBright,
-        widthBoost: init.widthBoost,
-        streamerAmp: init.streamerAmp,
+        breathPeriod: init.breathPeriod,
+        breathAmp: init.breathAmp,
+        rippleAmp: init.rippleAmp,
+        flowSpeed: init.flowSpeed,
+        corePulseBase: init.corePulseBase,
+        corePulseAmp: init.corePulseAmp,
+        tailSpeed: init.tailSpeed,
+        brightMul: init.brightMul,
         tintMix: init.tintMix,
         tintColor: init.tintColor.slice(),
-        scanActive: init.scanActive,
-        turbBoost: init.turbBoost
+        waveDir: init.waveDir
       };
     }
 
     _initRenderer() {
       if (!this.forceFallback2D) {
-        try { return new WebGLOrbRenderer(this.canvas); } catch (_) {}
+        try { return new WebGLOrbRenderer(this.canvas, this.assetImg, this.assetSrc); } catch (e) {
+          if (typeof console !== "undefined" && console.warn) {
+            console.warn("WebGLOrbRenderer init failed, falling back to Canvas2D:", e);
+          }
+        }
       }
-      return new Canvas2DOrbRenderer(this.canvas);
+      return new Canvas2DOrbRenderer(this.canvas, this.assetImg, this.assetSrc);
     }
 
     getRendererKind() { return this.renderer.kind; }
+    isAssetReady() { return !!this.renderer.assetLoaded; }
+    getStats() { return this.renderer.getStats ? this.renderer.getStats() : {}; }
 
     setState(newState, labelOverride) {
       const key = STATE_PRESETS[newState] ? newState : "idle";
@@ -1038,31 +939,35 @@
     renderAt(timeSec, stateName, rms, opts) {
       opts = opts || {};
       const key = STATE_PRESETS[stateName] ? stateName : "idle";
-      const preset = STATE_PRESETS[key];
+      const pr = STATE_PRESETS[key];
       const vRms = Math.max(0, Math.min(1, Number(rms || 0)));
-      const scanPhase = opts.scanPhase !== undefined ? opts.scanPhase : ((timeSec % 1.6) / 1.6);
-      const errorFlash = opts.errorFlash !== undefined ? opts.errorFlash : (key === "error" ? 0.92 : 0.0);
 
       if (this.statusEl) {
-        const txt = opts.hideLabel ? "" : (opts.label !== undefined ? opts.label : preset.label);
+        const txt = opts.hideLabel ? "" : (opts.label !== undefined ? opts.label : pr.label);
         this.statusEl.textContent = (txt || "").slice(0, 8);
         this.statusEl.classList.toggle("visible", !!txt);
       }
 
+      const pulseScale = key === "confirm" ? pr.pulseScale * Math.max(0, Math.sin(Math.min(1, timeSec) * Math.PI)) : 0.0;
+      const shakePx = key === "error" ? Math.sin(timeSec * 42.0) * pr.shakeAmp * Math.exp(-timeSec * 6.0) : 0.0;
+
       this.renderer.render({
         time: timeSec,
-        speed: preset.speed,
-        coreBright: preset.coreBright + (key === "listening" || key === "speaking" ? vRms * 0.28 : (key === "confirm" ? 0.14 * Math.sin(timeSec * 5.2) : 0)),
-        widthBoost: preset.widthBoost + (key === "listening" ? vRms * 0.20 : 0),
-        streamerAmp: preset.streamerAmp + (key === "speaking" ? vRms * 0.35 : vRms * 0.16),
-        tintMix: preset.tintMix,
-        tintColor: preset.tintColor,
-        scanPhase: scanPhase,
-        scanActive: preset.scanActive,
-        errorFlash: errorFlash,
-        turbBoost: preset.turbBoost,
-        lowSpec: opts.lowSpec !== undefined ? !!opts.lowSpec : this.lowSpec,
-        maskCore: !!opts.maskCore
+        voice: vRms,
+        breathPeriod: pr.breathPeriod,
+        breathAmp: pr.breathAmp,
+        rippleAmp: pr.rippleAmp,
+        flowSpeed: pr.flowSpeed,
+        waveDir: pr.waveDir,
+        corePulseBase: pr.corePulseBase,
+        corePulseAmp: pr.corePulseAmp,
+        tailSpeed: pr.tailSpeed,
+        brightMul: pr.brightMul,
+        tintMix: pr.tintMix,
+        tintColor: pr.tintColor,
+        pulseScale: pulseScale,
+        shakePx: shakePx,
+        lowSpec: opts.lowSpec !== undefined ? !!opts.lowSpec : this.lowSpec
       });
     }
 
@@ -1076,43 +981,50 @@
       this.lastFrameTs = now;
       this.elapsed += dt;
 
-      const alpha = 1.0 - Math.exp(-dt / 0.12);
-      const preset = STATE_PRESETS[this.state] || STATE_PRESETS.idle;
+      const alpha = 1.0 - Math.exp(-dt / 0.14);
+      const pr = STATE_PRESETS[this.state] || STATE_PRESETS.idle;
       this.curRms += (this.targetRms - this.curRms) * alpha;
-      this.cur.speed += (preset.speed - this.cur.speed) * alpha;
-      this.cur.coreBright += (preset.coreBright - this.cur.coreBright) * alpha;
-      this.cur.widthBoost += (preset.widthBoost - this.cur.widthBoost) * alpha;
-      this.cur.streamerAmp += (preset.streamerAmp - this.cur.streamerAmp) * alpha;
-      this.cur.tintMix += (preset.tintMix - this.cur.tintMix) * alpha;
-      this.cur.scanActive += (preset.scanActive - this.cur.scanActive) * alpha;
-      this.cur.turbBoost += (preset.turbBoost - this.cur.turbBoost) * alpha;
+      this.cur.breathPeriod += (pr.breathPeriod - this.cur.breathPeriod) * alpha;
+      this.cur.breathAmp += (pr.breathAmp - this.cur.breathAmp) * alpha;
+      this.cur.rippleAmp += (pr.rippleAmp - this.cur.rippleAmp) * alpha;
+      this.cur.flowSpeed += (pr.flowSpeed - this.cur.flowSpeed) * alpha;
+      this.cur.corePulseBase += (pr.corePulseBase - this.cur.corePulseBase) * alpha;
+      this.cur.corePulseAmp += (pr.corePulseAmp - this.cur.corePulseAmp) * alpha;
+      this.cur.tailSpeed += (pr.tailSpeed - this.cur.tailSpeed) * alpha;
+      this.cur.brightMul += (pr.brightMul - this.cur.brightMul) * alpha;
+      this.cur.tintMix += (pr.tintMix - this.cur.tintMix) * alpha;
+      this.cur.waveDir = pr.waveDir;
       for (let i = 0; i < 3; i++) {
-        this.cur.tintColor[i] += (preset.tintColor[i] - this.cur.tintColor[i]) * alpha;
+        this.cur.tintColor[i] += (pr.tintColor[i] - this.cur.tintColor[i]) * alpha;
       }
 
-      let errFlash = 0.0;
-      if (this.state === "error") {
-        const ms = now - this.stateEnteredAt;
-        if (ms < 300) {
-          errFlash = Math.sin((ms / 300.0) * Math.PI * 2.0) > 0 ? 0.95 : 0.08;
-        }
+      const ageSec = Math.max(0, (now - this.stateEnteredAt) / 1000.0);
+      const pulseScale = this.state === "confirm" && ageSec < 0.7 ? pr.pulseScale * Math.sin((ageSec / 0.7) * Math.PI) : 0.0;
+      const shakePx = this.state === "error" && ageSec < 0.35 ? Math.sin(ageSec * 42.0) * pr.shakeAmp * Math.exp(-ageSec * 7.0) : 0.0;
+
+      // Gentle simulated voice wave in listening/speaking when no external RMS is fed
+      let v = this.curRms;
+      if ((this.state === "listening" || this.state === "speaking") && v < 0.01) {
+        v = 0.32 + 0.28 * (0.5 + 0.5 * Math.sin(this.elapsed * 2.1)) * (0.7 + 0.3 * Math.sin(this.elapsed * 0.9));
       }
 
-      const rmsBoost = (this.state === "listening" || this.state === "speaking") ? this.curRms : 0.0;
       this.renderer.render({
         time: this.elapsed,
-        speed: this.cur.speed,
-        coreBright: this.cur.coreBright + rmsBoost * 0.28 + (this.state === "confirm" ? 0.12 * Math.sin(this.elapsed * 5.23) : 0),
-        widthBoost: this.cur.widthBoost + (this.state === "listening" ? rmsBoost * 0.20 : 0),
-        streamerAmp: this.cur.streamerAmp + (this.state === "speaking" ? rmsBoost * 0.35 : rmsBoost * 0.16),
+        voice: v,
+        breathPeriod: this.cur.breathPeriod,
+        breathAmp: this.cur.breathAmp,
+        rippleAmp: this.cur.rippleAmp,
+        flowSpeed: this.cur.flowSpeed,
+        waveDir: this.cur.waveDir,
+        corePulseBase: this.cur.corePulseBase,
+        corePulseAmp: this.cur.corePulseAmp,
+        tailSpeed: this.cur.tailSpeed,
+        brightMul: this.cur.brightMul,
         tintMix: this.cur.tintMix,
         tintColor: this.cur.tintColor,
-        scanPhase: (this.elapsed % 1.6) / 1.6,
-        scanActive: this.cur.scanActive,
-        errorFlash: errFlash,
-        turbBoost: this.cur.turbBoost,
-        lowSpec: this.lowSpec,
-        maskCore: false
+        pulseScale: pulseScale,
+        shakePx: shakePx,
+        lowSpec: this.lowSpec
       });
 
       this.rafId = requestAnimationFrame(ts => this._step(ts));

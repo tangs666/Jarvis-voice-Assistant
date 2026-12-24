@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>Jarvis L1 Orb (Stage 5 WebGL 9-Element Shader)</title>
+  <title>Jarvis L1 Orb (Asset-Driven Shader + 5,200 Incremental Particles)</title>
   <link rel="stylesheet" href="tokens.css" />
   <style>
     html, body {
@@ -15,8 +15,9 @@
       user-select: none;
       font-family: var(--font-sans);
     }
+    /* Deep blue-black backdrop matching reference photo (preview only; transparent on desktop) */
     body.bg-dark {
-      background: radial-gradient(circle at 46% 48%, #151A36 0%, #0B0D18 58%, #070810 100%) !important;
+      background: radial-gradient(circle at 42% 49%, #0A1026 0%, #060B1D 52%, #040712 100%) !important;
     }
     .orb-root {
       position: relative;
@@ -24,7 +25,6 @@
       height: 160px;
       background: transparent;
     }
-    /* Internal 320x320 (2x supersampling) scaled cleanly to CSS size */
     #orb-canvas {
       position: absolute;
       left: 0;
@@ -34,12 +34,12 @@
       display: block;
       pointer-events: none;
     }
-    /* Element ⑨: HTML/CSS status text (max 8 chars, #C8CCD6, 12px, letter-spacing 1px) */
+    /* HTML/CSS status text (max 8 chars, #C8CCD6, 12px at real 160px) */
     #orb-status {
       position: absolute;
       left: 0;
       right: 0;
-      bottom: 6px;
+      bottom: 8px;
       text-align: center;
       font-size: 12px;
       letter-spacing: 1px;
@@ -58,6 +58,7 @@
 </head>
 <body>
   <div class="orb-root" id="orb-root">
+    <img id="orb-asset-img" src="orb-asset.png" alt="" style="display:none" />
     <canvas id="orb-canvas" width="320" height="320"></canvas>
     <div id="orb-status"></div>
   </div>
@@ -71,19 +72,21 @@
       const rootEl = document.getElementById("orb-root");
       const canvas = document.getElementById("orb-canvas");
       const statusEl = document.getElementById("orb-status");
+      const assetImg = document.getElementById("orb-asset-img");
 
       rootEl.style.width = size + "px";
       rootEl.style.height = size + "px";
       if (qs.get("bg") === "dark") {
         document.body.classList.add("bg-dark");
       }
-      // Scale label proportionally when previewing at 320px (still 12px at real 160px!)
       if (size !== 160) {
         statusEl.style.fontSize = Math.round(12 * (size / 160)) + "px";
-        statusEl.style.bottom = Math.round(6 * (size / 160)) + "px";
+        statusEl.style.bottom = Math.round(12 * (size / 160)) + "px";
       }
 
       const engine = new window.JarvisOrbEngine(canvas, statusEl, {
+        assetImg: assetImg,
+        assetSrc: "orb-asset.png",
         lowSpec: qs.get("lowspec") === "1",
         force2D: qs.get("fallback") === "2d"
       });
@@ -98,7 +101,6 @@
         }
       }
 
-      // Pause rAF when hidden/occluded so idle CPU stays near 0
       document.addEventListener("visibilitychange", function () {
         if (document.hidden) {
           engine.pause();
@@ -109,7 +111,9 @@
 
       window.__JARVIS_ORB__ = {
         getRendererKind: function () { return engine.getRendererKind(); },
+        isAssetReady: function () { return engine.isAssetReady(); },
         getState: function () { return engine.state; },
+        getStats: function () { return engine.getStats ? engine.getStats() : {}; },
         applyState: function (st, lbl) { engine.setState(st, lbl); },
         setLowSpec: function (f) { engine.setLowSpec(f); },
         handleEvent: handleEvent,
@@ -119,16 +123,23 @@
       };
 
       if (qs.get("static") === "1") {
-        engine.renderAt(
-          parseFloat(qs.get("t") || "3.2"),
-          qs.get("state") || "idle",
-          parseFloat(qs.get("rms") || "0.0"),
-          {
-            lowSpec: qs.get("lowspec") === "1",
-            maskCore: qs.get("maskcore") === "1",
-            hideLabel: qs.get("hidelabel") === "1"
-          }
-        );
+        const doRender = function () {
+          engine.renderAt(
+            parseFloat(qs.get("t") || "2.4"),
+            qs.get("state") || "idle",
+            parseFloat(qs.get("rms") || "0.0"),
+            {
+              lowSpec: qs.get("lowspec") === "1",
+              maskCore: qs.get("maskcore") === "1",
+              hideLabel: qs.get("hidelabel") === "1"
+            }
+          );
+        };
+        if (engine.isAssetReady()) {
+          doRender();
+        } else {
+          assetImg.addEventListener("load", doRender, { once: true });
+        }
       } else {
         engine.setState(qs.get("state") || "idle");
         engine.start();

@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer, QUrl
 from PySide6.QtGui import QMouseEvent, QRegion, QShowEvent
 from PySide6.QtWebChannel import QWebChannel
-from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
@@ -82,6 +82,7 @@ class OrbWindow(QWidget):
         self.web_view = QWebEngineView(self)
         self._page = QWebEnginePage(profile, self.web_view)
         self._page.setBackgroundColor(Qt.GlobalColor.transparent)
+        self._page.settings().setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
         self.web_view.setPage(self._page)
         self.web_view.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.web_view.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
