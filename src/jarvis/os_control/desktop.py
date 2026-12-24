@@ -6,10 +6,12 @@ import asyncio
 import ctypes
 import os
 import re
+import subprocess
 import sys
 import time
 from ctypes import wintypes
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import psutil
@@ -21,7 +23,13 @@ from jarvis.os_control.sky_context import (
     inspect_chat_window,
     verify_input_box_contains,
 )
-from jarvis.os_control.windows import AppLauncher, resolve_known_folder
+from jarvis.os_control.windows import (
+    AppLauncher,
+    _is_uri_or_protocol,
+    _is_valid_exe_file,
+    resolve_app_executable,
+    resolve_known_folder,
+)
 
 _WINDOW_ALIASES: dict[str, tuple[str, ...]] = {
     "浏览器": ("msedge", "chrome", "edge"),
@@ -31,6 +39,16 @@ _WINDOW_ALIASES: dict[str, tuple[str, ...]] = {
     "wechat": ("weixin", "wechat", "微信"),
     "weixin": ("weixin", "wechat", "微信"),
     "qq": ("qq",),
+    "钉钉": ("dingtalk", "钉钉"),
+    "dingtalk": ("dingtalk", "钉钉"),
+    "飞书": ("feishu", "lark", "飞书"),
+    "feishu": ("feishu", "lark", "飞书"),
+    "企业微信": ("wxwork", "wecom", "企业微信"),
+    "wxwork": ("wxwork", "wecom", "企业微信"),
+    "抖音": ("douyin", "抖音"),
+    "douyin": ("douyin", "抖音"),
+    "快手": ("kuaishou", "快手"),
+    "kuaishou": ("kuaishou", "快手"),
     "记事本": ("notepad", "记事本"),
     "notepad": ("notepad", "记事本"),
     "计算器": ("applicationframehost", "calc", "计算器"),
@@ -205,6 +223,22 @@ def _key_input(vk: int, *, up: bool = False) -> INPUT:
     )
 
 
+_GDI_CLIP_FORMATS = frozenset({2, 3, 9, 14, 0x0082, 0x0083, 0x008E})
+_SKIP_TEXT_SYNTH_FORMATS = frozenset({1, 7, 16})
+
+
+def _open_clipboard_retry(retries: int = 6, delay_s: float = 0.03) -> bool:
+    if sys.platform != "win32":
+        return False
+    user32 = ctypes.windll.user32
+    for idx in range(max(1, retries)):
+        if user32.OpenClipboard(None):
+            return True
+        if idx + 1 < retries:
+            time.sleep(delay_s)
+    return False
+
+
 def _win32_get_clipboard() -> str | None:
     if sys.platform != "win32":
         return None
@@ -213,22 +247,35 @@ def _win32_get_clipboard() -> str | None:
     kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
     kernel32.GlobalLock.restype = ctypes.c_void_p
     kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
     user32.GetClipboardData.restype = ctypes.c_void_p
-    if not user32.OpenClipboard(None):
-        return None
-    try:
-        handle = user32.GetClipboardData(CF_UNICODETEXT)
-        if not handle:
+    user32.IsClipboardFormatAvailable.argtypes = [ctypes.c_uint]
+    user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+
+    for attempt in range(4):
+        if not _open_clipboard_retry():
             return None
-        ptr = kernel32.GlobalLock(handle)
-        if not ptr:
-            return None
+        retry_needed = False
         try:
-            return ctypes.wstring_at(ptr)
+            handle = user32.GetClipboardData(CF_UNICODETEXT)
+            if not handle:
+                if user32.IsClipboardFormatAvailable(CF_UNICODETEXT) and attempt < 3:
+                    retry_needed = True
+                else:
+                    return None
+            else:
+                ptr = kernel32.GlobalLock(handle)
+                if not ptr:
+                    return None
+                try:
+                    return ctypes.wstring_at(ptr)
+                finally:
+                    kernel32.GlobalUnlock(handle)
         finally:
-            kernel32.GlobalUnlock(handle)
-    finally:
-        user32.CloseClipboard()
+            user32.CloseClipboard()
+        if retry_needed:
+            time.sleep(0.025)
+    return None
 
 
 def _win32_set_clipboard(text: str) -> bool:
@@ -241,11 +288,13 @@ def _win32_set_clipboard(text: str) -> bool:
     kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
     kernel32.GlobalLock.restype = ctypes.c_void_p
     kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
     user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
     user32.SetClipboardData.restype = ctypes.c_void_p
 
     raw = (text or "").encode("utf-16-le") + b"\x00\x00"
-    if not user32.OpenClipboard(None):
+    if not _open_clipboard_retry():
         return False
     try:
         user32.EmptyClipboard()
@@ -254,10 +303,100 @@ def _win32_set_clipboard(text: str) -> bool:
             return False
         ptr = kernel32.GlobalLock(hmem)
         if not ptr:
+            kernel32.GlobalFree(hmem)
             return False
         ctypes.memmove(ptr, raw, len(raw))
         kernel32.GlobalUnlock(hmem)
-        return bool(user32.SetClipboardData(CF_UNICODETEXT, hmem))
+        res = user32.SetClipboardData(CF_UNICODETEXT, hmem)
+        if not res:
+            kernel32.GlobalFree(hmem)
+            return False
+        return True
+    finally:
+        user32.CloseClipboard()
+
+
+def _win32_snapshot_clipboard_formats(max_bytes: int = 16 * 1024 * 1024) -> list[tuple[int, bytes]]:
+    """Snapshot non-GDI HGLOBAL clipboard formats (e.g. CF_DIB, CF_HDROP) so non-text clipboards are preserved."""
+    if sys.platform != "win32":
+        return []
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GlobalSize.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalSize.restype = ctypes.c_size_t
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.EnumClipboardFormats.argtypes = [ctypes.c_uint]
+    user32.EnumClipboardFormats.restype = ctypes.c_uint
+
+    if not _open_clipboard_retry():
+        return []
+    captured: list[tuple[int, bytes]] = []
+    try:
+        fmt = user32.EnumClipboardFormats(0)
+        count = 0
+        while fmt and count < 16:
+            count += 1
+            if fmt not in _GDI_CLIP_FORMATS and fmt not in _SKIP_TEXT_SYNTH_FORMATS:
+                try:
+                    handle = user32.GetClipboardData(fmt)
+                    if handle:
+                        size = int(kernel32.GlobalSize(handle))
+                        if 0 < size <= max_bytes:
+                            ptr = kernel32.GlobalLock(handle)
+                            if ptr:
+                                try:
+                                    captured.append((int(fmt), ctypes.string_at(ptr, size)))
+                                finally:
+                                    kernel32.GlobalUnlock(handle)
+                except Exception:
+                    pass
+            fmt = user32.EnumClipboardFormats(fmt)
+        return captured
+    finally:
+        user32.CloseClipboard()
+
+
+def _win32_restore_clipboard_formats(formats: list[tuple[int, bytes]]) -> bool:
+    """Restore raw HGLOBAL clipboard formats captured by `_win32_snapshot_clipboard_formats`."""
+    if sys.platform != "win32" or not formats:
+        return False
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+
+    if not _open_clipboard_retry():
+        return False
+    restored_any = False
+    try:
+        user32.EmptyClipboard()
+        for fmt, raw in formats:
+            if not raw:
+                continue
+            hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(raw))
+            if not hmem:
+                continue
+            ptr = kernel32.GlobalLock(hmem)
+            if not ptr:
+                kernel32.GlobalFree(hmem)
+                continue
+            ctypes.memmove(ptr, raw, len(raw))
+            kernel32.GlobalUnlock(hmem)
+            if user32.SetClipboardData(int(fmt), hmem):
+                restored_any = True
+            else:
+                kernel32.GlobalFree(hmem)
+        return restored_any
     finally:
         user32.CloseClipboard()
 
@@ -270,6 +409,13 @@ class WindowInfo:
     pid: int
     minimized: bool = False
     maximized: bool = False
+    rect: tuple[int, int, int, int] | None = None
+
+    @property
+    def area(self) -> int:
+        if not self.rect:
+            return 0
+        return max(0, self.rect[2] - self.rect[0]) * max(0, self.rect[3] - self.rect[1])
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -279,6 +425,7 @@ class WindowInfo:
             "pid": self.pid,
             "minimized": self.minimized,
             "maximized": self.maximized,
+            "rect": list(self.rect) if self.rect else None,
         }
 
 
@@ -313,6 +460,7 @@ class DesktopController:
 
     def __init__(self) -> None:
         self._window_tracker = LastExternalWindowTracker()
+        self.on_programmatic_move: Any = None
 
     def record_external_window(self, title: str, process: str, hwnd: int = 0) -> None:
         self._window_tracker.record(title, process, hwnd)
@@ -370,6 +518,13 @@ class DesktopController:
                 proc_name = psutil.Process(pid.value).name()
             except Exception:
                 pass
+            w_rect: tuple[int, int, int, int] | None = None
+            try:
+                rc = wintypes.RECT()
+                if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                    w_rect = (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+            except Exception:
+                w_rect = None
             results.append(
                 WindowInfo(
                     hwnd=int(hwnd),
@@ -378,6 +533,7 @@ class DesktopController:
                     pid=int(pid.value),
                     minimized=bool(user32.IsIconic(hwnd)),
                     maximized=bool(user32.IsZoomed(hwnd)),
+                    rect=w_rect,
                 )
             )
             return True
@@ -385,10 +541,11 @@ class DesktopController:
         user32.EnumWindows(enum_proc_t(_callback), 0)
         return results
 
-    def find_window(self, query: str) -> WindowInfo | None:
+    def find_windows(self, query: str) -> list[WindowInfo]:
+        """Return all matching windows ranked: exact title -> exact process (non-minimized, largest area) -> alias/substring (largest area)."""
         q = (query or "").strip().lower()
         if not q:
-            return None
+            return []
         windows = self.list_windows(limit=60)
         want_jarvis = any(k in q for k in ("jarvis", "贾维斯", "糖果", "candy"))
         terms = (q,) + _WINDOW_ALIASES.get(q, ())
@@ -398,18 +555,53 @@ class DesktopController:
             for w in windows
             if want_jarvis or not any(tag in w.title.lower() for tag in ("j.a.r.v.i.s.", "mark xcix"))
         ]
-        # Exact process or title match first
+        exact_title: list[WindowInfo] = []
+        exact_proc: list[WindowInfo] = []
+        partial: list[WindowInfo] = []
+        seen: set[int] = set()
         for w in candidates:
             tl = w.title.lower()
             pl = w.process.lower().removesuffix(".exe")
-            if pl == q or tl == q:
-                return w
-        # Alias / substring match
+            if tl == q:
+                exact_title.append(w)
+                seen.add(w.hwnd)
+            elif pl == q:
+                exact_proc.append(w)
+                seen.add(w.hwnd)
         for term in terms:
             for w in candidates:
+                if w.hwnd in seen:
+                    continue
                 if term in w.title.lower() or term in w.process.lower():
-                    return w
-        return None
+                    partial.append(w)
+                    seen.add(w.hwnd)
+
+        rank_key = lambda win: (1 if win.minimized else 0, -win.area)
+        exact_title.sort(key=rank_key)
+        exact_proc.sort(key=rank_key)
+        partial.sort(key=rank_key)
+        return exact_title + exact_proc + partial
+
+    def find_window(self, query: str) -> WindowInfo | None:
+        hits = self.find_windows(query)
+        return hits[0] if hits else None
+
+    def is_process_running(self, query: str) -> bool:
+        """Return True if a running OS process matches query or its known aliases."""
+        q = (query or "").strip().lower().removesuffix(".exe")
+        if not q:
+            return False
+        terms = (q,) + _WINDOW_ALIASES.get(q, ())
+        try:
+            for proc in psutil.process_iter(["name"]):
+                pname = str((proc.info or {}).get("name") or "").lower().removesuffix(".exe")
+                if not pname:
+                    continue
+                if any(pname == t or t == pname for t in terms):
+                    return True
+        except Exception:
+            return False
+        return False
 
     def is_window_foreground(self, hwnd: int) -> bool:
         if sys.platform != "win32" or not hwnd:
@@ -523,16 +715,19 @@ class DesktopController:
             time.sleep(0.15)
 
         prev_clip = _win32_get_clipboard()
+        prev_formats = _win32_snapshot_clipboard_formats() if prev_clip is None else []
         if not _win32_set_clipboard(content):
             return False, "写入剪贴板失败，无法完成中文输入。"
         try:
             self.send_hotkey("ctrl+v")
-            time.sleep(0.08)
+            time.sleep(0.18)
             if press_enter:
                 self.send_hotkey("enter")
         finally:
             if prev_clip is not None:
                 _win32_set_clipboard(prev_clip)
+            elif prev_formats:
+                _win32_restore_clipboard_formats(prev_formats)
         suffix = " 并已按回车" if press_enter else ""
         return True, f"已向当前窗口输入 {len(content)} 个字符{suffix}。"
 
@@ -549,10 +744,22 @@ class DesktopController:
         user32 = ctypes.windll.user32
         act = (action or "click").strip().lower()
         if x is not None and y is not None and (x > 0 or y > 0):
-            sw = max(1, user32.GetSystemMetrics(0))
-            sh = max(1, user32.GetSystemMetrics(1))
-            cx = max(0, min(int(x), sw - 1))
-            cy = max(0, min(int(y), sh - 1))
+            # Support multi-monitor virtual screen coordinates accurately
+            vx = int(user32.GetSystemMetrics(76))  # SM_XVIRTUALSCREEN
+            vy = int(user32.GetSystemMetrics(77))  # SM_YVIRTUALSCREEN
+            vw = int(user32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+            vh = int(user32.GetSystemMetrics(79))  # SM_CYVIRTUALSCREEN
+            if vw <= 0 or vh <= 0:
+                vx, vy = 0, 0
+                vw = max(1, int(user32.GetSystemMetrics(0)))
+                vh = max(1, int(user32.GetSystemMetrics(1)))
+            cx = max(vx, min(int(x), vx + vw - 1))
+            cy = max(vy, min(int(y), vy + vh - 1))
+            if callable(self.on_programmatic_move):
+                try:
+                    self.on_programmatic_move(0.45)
+                except Exception:
+                    pass
             user32.SetCursorPos(cx, cy)
 
         def _mouse_ev(flags: int, data: int = 0) -> INPUT:
@@ -580,17 +787,81 @@ class DesktopController:
             return False, f"不支持的鼠标动作：{action}"
         return (True, f"已执行鼠标动作：{act}") if ok else (False, f"鼠标动作失败：{act}")
 
+    @staticmethod
+    def _assoc_executable_for_ext(ext: str) -> Path | None:
+        if sys.platform != "win32" or not ext:
+            return None
+        try:
+            shlwapi = ctypes.windll.shlwapi
+            buf_len = wintypes.DWORD(1024)
+            buf = ctypes.create_unicode_buffer(buf_len.value)
+            # ASSOCF_NONE=0, ASSOCSTR_EXECUTABLE=2
+            hr = shlwapi.AssocQueryStringW(0, 2, ext, "open", buf, ctypes.byref(buf_len))
+            if hr == 0 and buf.value:
+                cand = Path(os.path.expandvars(buf.value.strip().strip('"')))
+                if _is_valid_exe_file(cand):
+                    return cand.resolve()
+        except Exception:
+            pass
+        return None
+
     def open_folder(self, path_or_alias: str) -> tuple[bool, str]:
-        p = resolve_known_folder(path_or_alias)
+        raw = (path_or_alias or "").strip()
+        if not raw or _is_uri_or_protocol(raw):
+            return False, f"拒绝用协议方式打开文件夹：{path_or_alias}"
+        p = resolve_known_folder(raw)
         if p is None:
             return False, f"未找到文件夹或别名：{path_or_alias}"
+        abs_dir = p.resolve()
+        if not abs_dir.is_absolute() or not abs_dir.is_dir():
+            return False, f"目标不是有效的本地文件夹：{abs_dir}"
         if sys.platform != "win32":
             return False, "仅在 Windows 系统上支持打开资源管理器。"
+        explorer_exe = resolve_app_executable("explorer")
+        if explorer_exe is None:
+            return False, "没找到explorer.exe，请告诉我安装路径"
         try:
-            os.startfile(str(p))  # type: ignore[attr-defined]
-            return True, f"已打开文件夹：{p}"
+            subprocess.Popen([str(explorer_exe), str(abs_dir)], shell=False)
+            return True, f"已打开文件夹：{abs_dir}"
         except Exception as exc:
             return False, f"打开文件夹失败：{exc}"
+
+    def open_file(self, path: str) -> tuple[bool, str]:
+        raw = (path or "").strip().strip('"').strip("'")
+        if not raw or _is_uri_or_protocol(raw):
+            return False, "文件路径不能为空或为未知协议。"
+        p = Path(raw)
+        if not p.exists() or not p.is_file():
+            return False, f"未找到文件：{raw}"
+        abs_file = p.resolve()
+        if sys.platform != "win32":
+            return False, "仅在 Windows 系统上支持打开本地文件。"
+        ext = abs_file.suffix.lower()
+        try:
+            if ext == ".exe":
+                if not _is_valid_exe_file(abs_file):
+                    return False, f"无效的可执行文件：{abs_file}"
+                subprocess.Popen([str(abs_file)], shell=False)
+                return True, f"已启动可执行文件：{abs_file.name}"
+            if ext in (".txt", ".md", ".log", ".yaml", ".yml", ".json", ".py", ".ini", ".csv"):
+                exe = resolve_app_executable("notepad")
+                if exe is None:
+                    return False, "没找到记事本，请告诉我安装路径"
+                subprocess.Popen([str(exe), str(abs_file)], shell=False)
+                return True, f"已打开文件：{abs_file.name}"
+            if ext in (".pdf", ".html", ".htm", ".png", ".jpg", ".jpeg", ".webp", ".svg"):
+                exe = resolve_app_executable("浏览器")
+                if exe is None:
+                    return False, "没找到浏览器，请告诉我安装路径"
+                subprocess.Popen([str(exe), str(abs_file)], shell=False)
+                return True, f"已打开文件：{abs_file.name}"
+            assoc_exe = self._assoc_executable_for_ext(ext)
+            if assoc_exe is None:
+                return False, f"没找到打开 {ext or '该'} 文件的程序，请告诉我安装路径"
+            subprocess.Popen([str(assoc_exe), str(abs_file)], shell=False)
+            return True, f"已打开文件：{abs_file.name}"
+        except Exception as exc:
+            return False, f"打开文件失败：{exc}"
 
     async def send_chat_message_detailed(
         self,

@@ -1,0 +1,569 @@
+"""Unified chat adapter for 微信, QQ, 钉钉, 飞书, 企业微信 — strictly draft-only until user confirms."""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import difflib
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from jarvis.core.cancellation import CancellationToken
+from jarvis.gui_agent.executor._wait import (
+    DEFAULT_WAIT_TIMEOUT_S,
+    cancellable_sleep,
+    capture_timeout_screenshot,
+    wait_for_condition,
+)
+from jarvis.gui_agent.models import StepExecutionResult
+from jarvis.gui_agent.safety import is_chat_app_window
+from jarvis.gui_agent.sensing.screen_sensor import ScreenSensor
+from jarvis.os_control.desktop import (
+    DesktopController,
+    _win32_get_clipboard,
+    _win32_restore_clipboard_formats,
+    _win32_set_clipboard,
+    _win32_snapshot_clipboard_formats,
+)
+from jarvis.os_control.sky_context import inspect_chat_window, verify_input_box_contains
+from jarvis.os_control.windows import AppLauncher
+
+
+@dataclass(frozen=True)
+class ChatAppSpec:
+    canonical: str
+    label: str
+    aliases: tuple[str, ...]
+    search_hotkey: str = "ctrl+f"
+    send_hotkey: str = "enter"
+
+
+CHAT_APP_SPECS: dict[str, ChatAppSpec] = {
+    "微信": ChatAppSpec("微信", "微信", ("微信", "wechat", "weixin")),
+    "qq": ChatAppSpec("qq", "QQ", ("qq", "qqnt")),
+    "钉钉": ChatAppSpec("钉钉", "钉钉", ("钉钉", "dingtalk")),
+    "飞书": ChatAppSpec("飞书", "飞书", ("飞书", "feishu", "lark")),
+    "企业微信": ChatAppSpec("企业微信", "企业微信", ("企业微信", "wxwork", "wecom")),
+}
+
+
+def normalize_chat_app(name: str) -> ChatAppSpec:
+    low = (name or "").strip().lower()
+    for spec in CHAT_APP_SPECS.values():
+        if low == spec.canonical.lower() or low in spec.aliases:
+            return spec
+    for spec in CHAT_APP_SPECS.values():
+        if any(a in low for a in spec.aliases):
+            return spec
+    return CHAT_APP_SPECS["微信"]
+
+
+@dataclass
+class ActiveDraft:
+    app: str
+    app_label: str
+    contact: str
+    text: str
+    hwnd: int = 0
+    input_xy: tuple[int, int] | None = None
+    created_at: float = 0.0
+
+    def is_expired(self, ttl_s: float = 300.0) -> bool:
+        return (time.monotonic() - self.created_at) > ttl_s
+
+
+def fuzzy_match_contact(query: str, candidates: list[str]) -> str | None:
+    """Match '张三' to '张三（同事）' etc. cleanly."""
+    q = (query or "").strip().lower()
+    if not q or not candidates:
+        return None
+    for c in candidates:
+        if c.strip().lower() == q:
+            return c
+    subs = [c for c in candidates if q in c.lower()]
+    if subs:
+        subs.sort(key=len)
+        return subs[0]
+    best = difflib.get_close_matches(q, [c.lower() for c in candidates], n=1, cutoff=0.55)
+    if best:
+        for c in candidates:
+            if c.lower() == best[0]:
+                return c
+    return None
+
+
+class ChatAdapter:
+    """Drives all 5 supported chat apps via one unified flow.
+
+    HARD SAFETY CONTRACT:
+    - `draft_message()` NEVER presses Enter or clicks Send.
+    - `confirm_send()` executes ONLY after explicit user confirmation.
+    - Blocks unrequested auto file/image sending, add-friend, create-group, recall.
+    """
+
+    def __init__(
+        self,
+        desktop: DesktopController,
+        launcher: AppLauncher,
+        sensor: ScreenSensor,
+    ) -> None:
+        self.desktop = desktop
+        self.launcher = launcher
+        self.sensor = sensor
+        self.active_draft: ActiveDraft | None = None
+
+    async def _ensure_focused(self, spec: ChatAppSpec, token: CancellationToken | None = None) -> tuple[Any, str]:
+        win = self.desktop.find_window(spec.canonical)
+        if win is None:
+            ok_l, msg_l = self.launcher.launch(spec.canonical)
+            if not ok_l:
+                return None, msg_l if "请告诉我安装路径" in msg_l else f"没找到{spec.label}，请告诉我安装路径"
+            found_box: list[Any] = [None]
+
+            def _has_chat_win() -> bool:
+                w = self.desktop.find_window(spec.canonical)
+                if w is not None:
+                    found_box[0] = w
+                    return True
+                return False
+
+            ok_wait = await wait_for_condition(
+                _has_chat_win,
+                timeout_s=DEFAULT_WAIT_TIMEOUT_S,
+                interval_s=0.25,
+                token=token,
+            )
+            if token is not None and token.is_cancelled:
+                return None, "操作已取消"
+            if not ok_wait or found_box[0] is None:
+                shot = capture_timeout_screenshot(self.sensor, f"chat_{spec.canonical}")
+                suffix = f"（截图：{Path(shot).name}）" if shot else ""
+                return None, f"等待超时（{DEFAULT_WAIT_TIMEOUT_S:.1f}s）：未检测到 {spec.label} 窗口{suffix}"
+            win = found_box[0]
+        ok_f, msg_f = self.desktop.focus_window(spec.canonical)
+        if not ok_f:
+            return None, f"无法置顶 {spec.label}：{msg_f}"
+        await cancellable_sleep(0.25, token=token)
+        return win, ""
+
+    def _find_input_via_uia(self, hwnd: int) -> tuple[int, int] | None:
+        controls = self.sensor.read_uia_controls(hwnd=hwnd, max_controls=60, max_depth=5)
+        # Prefer EditControl / DocumentControl located in the lower half (chat composer)
+        edits = [
+            c
+            for c in controls
+            if not c.is_password and c.rect is not None and c.control_type in ("EditControl", "DocumentControl")
+        ]
+        if not edits:
+            return None
+        edits.sort(key=lambda c: c.rect[1] if c.rect else 0, reverse=True)
+        r = edits[0].rect
+        assert r is not None
+        return ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2)
+
+    def _select_contact_uia(self, hwnd: int, contact: str) -> str | None:
+        controls = self.sensor.read_uia_controls(hwnd=hwnd, max_controls=60, max_depth=5)
+        names = [c.name for c in controls if c.name and not c.is_password and c.rect is not None]
+        hit = fuzzy_match_contact(contact, names)
+        if not hit:
+            return None
+        for c in controls:
+            if c.name == hit and c.rect is not None:
+                cx = (c.rect[0] + c.rect[2]) // 2
+                cy = (c.rect[1] + c.rect[3]) // 2
+                self.desktop.mouse_action("click", x=cx, y=cy)
+                return hit
+        return None
+
+    def _is_real_hwnd(self, hwnd: int) -> bool:
+        return bool(sys.platform == "win32" and hwnd and ctypes.windll.user32.IsWindow(int(hwnd)))
+
+    def _verify_search_box_focused(self, hwnd: int) -> tuple[bool, str]:
+        """Verify Ctrl+F actually placed focus in an upper-half search input, NOT the chat composer."""
+        if not self._is_real_hwnd(hwnd):
+            return True, "non_real_hwnd"
+        if int(ctypes.windll.user32.GetForegroundWindow()) != int(hwnd):
+            return False, "聊天窗口不在前台，已取消搜索避免误发"
+        try:
+            import uiautomation as auto
+            from ctypes import wintypes
+
+            rect = wintypes.RECT()
+            ctypes.windll.user32.GetWindowRect(int(hwnd), ctypes.byref(rect))
+            win_h = max(1, int(rect.bottom - rect.top))
+            ctrl = auto.GetFocusedControl()
+            if ctrl is None:
+                return False, "未检测到搜索框焦点，已取消粘贴和回车"
+            if bool(getattr(ctrl, "IsPassword", False)):
+                return False, "焦点在密码框内，已拒绝操作"
+            ctype = str(getattr(ctrl, "ControlTypeName", "") or "")
+            crect = getattr(ctrl, "BoundingRectangle", None)
+            if crect is not None and crect.bottom > crect.top:
+                rel_y = ((crect.top + crect.bottom) / 2.0 - rect.top) / win_h
+                if rel_y > 0.50:
+                    return False, "焦点仍在下方聊天输入框（Ctrl+F未唤起搜索框），已取消操作避免误发"
+            if ctype in ("EditControl", "ComboBoxControl", "SearchBoxControl", "DocumentControl"):
+                return True, "ok"
+            return False, f"焦点不在搜索框（当前控件：{ctype or '未知'}），已取消操作"
+        except Exception as exc:
+            return False, f"无法校验搜索框焦点（{exc}），已取消操作避免误发"
+
+    def _read_focused_edit_value(self) -> str | None:
+        if sys.platform != "win32":
+            return None
+        try:
+            import uiautomation as auto
+
+            ctrl = auto.GetFocusedControl()
+            if ctrl is None or bool(getattr(ctrl, "IsPassword", False)):
+                return None
+            vp = ctrl.GetValuePattern()
+            if vp is not None:
+                return str(vp.Value or "")
+        except Exception:
+            pass
+        return None
+
+    def _verify_composer_focused(self, hwnd: int) -> tuple[bool, str]:
+        """Verify click actually landed in a non-password composer edit control (not top search bar)."""
+        if not self._is_real_hwnd(hwnd):
+            return True, "non_real_hwnd"
+        if int(ctypes.windll.user32.GetForegroundWindow()) != int(hwnd):
+            return False, "聊天窗口不在前台，已取消粘贴"
+        try:
+            import uiautomation as auto
+            from ctypes import wintypes
+
+            rect = wintypes.RECT()
+            ctypes.windll.user32.GetWindowRect(int(hwnd), ctypes.byref(rect))
+            win_h = max(1, int(rect.bottom - rect.top))
+            ctrl = auto.GetFocusedControl()
+            if ctrl is None:
+                return True, "no_uia_focus_info"
+            if bool(getattr(ctrl, "IsPassword", False)):
+                return False, "焦点在密码框内，已拒绝输入"
+            crect = getattr(ctrl, "BoundingRectangle", None)
+            if crect is not None and crect.bottom > crect.top:
+                rel_top = (crect.top - rect.top) / win_h
+                if rel_top < 0.25:
+                    return False, "焦点仍在顶部搜索栏，未落入聊天输入框"
+            return True, "ok"
+        except Exception:
+            return True, "uia_unavailable"
+
+    def _find_detached_chat_window(self, spec: ChatAppSpec, contact_q: str) -> Any:
+        """Find an already-open detached chat window belonging to `spec` whose title matches `contact_q`."""
+        cq = (contact_q or "").strip()
+        if not cq:
+            return None
+        try:
+            windows = self.desktop.list_windows(50)
+        except Exception:
+            return None
+        spec_terms = tuple(a.lower() for a in (spec.canonical,) + spec.aliases)
+        main_titles = {spec.label.lower(), spec.canonical.lower()} | set(spec_terms)
+        matches: list[Any] = []
+        for w in windows:
+            tl = (w.title or "").strip()
+            if not tl or tl.lower() in main_titles:
+                continue
+            pl = (w.process or "").lower()
+            if not any(term in pl or term in tl.lower() for term in spec_terms):
+                continue
+            matches.append(w)
+        if not matches:
+            return None
+        hit_title = fuzzy_match_contact(cq, [m.title for m in matches])
+        if not hit_title:
+            return None
+        for m in matches:
+            if m.title == hit_title:
+                return m
+        return None
+
+    async def draft_message(
+        self,
+        app: str,
+        contact: str,
+        text: str,
+        *,
+        token: CancellationToken | None = None,
+    ) -> StepExecutionResult:
+        """Open chat app, select contact (fuzzy), paste text via clipboard, and ALWAYS STOP without sending."""
+        t0 = time.perf_counter()
+        spec = normalize_chat_app(app)
+        content = str(text or "")
+        contact_q = (contact or "").strip()
+        if not content:
+            return StepExecutionResult(ok=False, action="chat_draft", error="消息内容不能为空")
+
+        # Hard sensitive gate before touching window
+        blocked, reason = self.sensor.check_sensitive_block()
+        if blocked:
+            return StepExecutionResult(ok=False, action="chat_draft", sensitive_blocked=True, error=reason or "这个页面我不碰")
+
+        # B5-1: Prefer already-open detached chat window matching contact directly (skip Ctrl+F)
+        detached_win = self._find_detached_chat_window(spec, contact_q) if contact_q else None
+        used_detached = False
+        if detached_win is not None:
+            ok_df, _ = self.desktop.focus_window(detached_win.title)
+            if ok_df:
+                win = detached_win
+                used_detached = True
+                await cancellable_sleep(0.25, token=token)
+            else:
+                win, err = await self._ensure_focused(spec, token=token)
+        else:
+            win, err = await self._ensure_focused(spec, token=token)
+        if win is None:
+            return StepExecutionResult(ok=False, action="chat_draft", error=err)
+
+        prev_clip = _win32_get_clipboard()
+        prev_formats = _win32_snapshot_clipboard_formats() if prev_clip is None else []
+        matched_contact = win.title if used_detached else contact_q
+        method_used = "uia_clipboard"
+        input_xy: tuple[int, int] | None = None
+        verified = False
+        try:
+            if contact_q and not used_detached:
+                self.desktop.send_hotkey(spec.search_hotkey)
+                if not await cancellable_sleep(0.35, token=token):
+                    return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
+                # HARD SAFETY CHECK (A2-1): verify focus is in search box BEFORE pasting or pressing Enter!
+                ok_sb, sb_err = self._verify_search_box_focused(win.hwnd)
+                if not ok_sb:
+                    return StepExecutionResult(ok=False, action="chat_draft", error=sb_err, data={"sent": False, "verified": False})
+                self.desktop.send_hotkey("ctrl+a")
+                if not _win32_set_clipboard(contact_q):
+                    return StepExecutionResult(ok=False, action="chat_draft", error="写入剪贴板失败")
+                self.desktop.send_hotkey("ctrl+v")
+                if not await cancellable_sleep(0.8, token=token):
+                    return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
+                hit_name = self._select_contact_uia(win.hwnd, contact_q)
+                if hit_name:
+                    matched_contact = hit_name
+                else:
+                    # Re-verify search box focus right before Enter so we can NEVER send contact name into chat!
+                    ok_sb2, sb_err2 = self._verify_search_box_focused(win.hwnd)
+                    if not ok_sb2:
+                        return StepExecutionResult(ok=False, action="chat_draft", error=sb_err2, data={"sent": False, "verified": False})
+                    self.desktop.send_hotkey("enter")
+                if not await cancellable_sleep(0.55, token=token):
+                    return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
+                # Refresh window handle in case a detached chat window opened
+                new_win = self.desktop.find_window(matched_contact) or self.desktop.find_window(spec.canonical)
+                if new_win is not None:
+                    win = new_win
+
+            # Locate composer input box: UIA first, WinRT OCR Send-button anchor fallback. NO blind proportional coords!
+            input_xy = self._find_input_via_uia(win.hwnd)
+            if input_xy is None:
+                method_used = "ocr_clipboard"
+                ctx = await asyncio.to_thread(inspect_chat_window, win.hwnd, spec.label)
+                if ctx.input_box_xy is not None:
+                    input_xy = ctx.input_box_xy
+                if not matched_contact and ctx.chat_partner:
+                    matched_contact = ctx.chat_partner
+
+            if input_xy is None:
+                return StepExecutionResult(
+                    ok=False,
+                    action="chat_draft",
+                    method_used=method_used,
+                    error=f"未定位到{spec.label}聊天输入框（可能未打开具体会话）",
+                    data={"app": spec.label, "contact": matched_contact, "sent": False, "verified": False},
+                )
+
+            self.desktop.mouse_action("click", x=input_xy[0], y=input_xy[1])
+            if not await cancellable_sleep(0.18, token=token):
+                return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
+
+            ok_cf, cf_err = self._verify_composer_focused(win.hwnd)
+            if not ok_cf:
+                return StepExecutionResult(ok=False, action="chat_draft", error=cf_err, data={"sent": False, "verified": False})
+
+            if not _win32_set_clipboard(content):
+                return StepExecutionResult(ok=False, action="chat_draft", error="写入剪贴板失败")
+            self.desktop.send_hotkey("ctrl+v")
+            if not await cancellable_sleep(0.3, token=token):
+                return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
+
+            # Strict verification (UIA ValuePattern first, then OCR box check). NEVER press Enter!
+            uia_val = self._read_focused_edit_value()
+            if uia_val is not None and content in uia_val:
+                verified = True
+            else:
+                verified, _ = await asyncio.to_thread(verify_input_box_contains, win.hwnd, input_xy, content)
+        finally:
+            if prev_clip is not None:
+                _win32_set_clipboard(prev_clip)
+            elif prev_formats:
+                _win32_restore_clipboard_formats(prev_formats)
+
+        if not verified:
+            return StepExecutionResult(
+                ok=False,
+                action="chat_draft",
+                method_used=method_used,
+                error=f"屏幕校验未检测到文字落入{spec.label}输入框",
+                data={
+                    "app": spec.label,
+                    "contact": matched_contact,
+                    "text": content,
+                    "sent": False,
+                    "verified": False,
+                },
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            )
+
+        self.active_draft = ActiveDraft(
+            app=spec.canonical,
+            app_label=spec.label,
+            contact=matched_contact,
+            text=content,
+            hwnd=win.hwnd,
+            input_xy=input_xy,
+            created_at=time.monotonic(),
+        )
+        target_desc = matched_contact or "当前聊天框"
+        confirm_prompt = f"准备给{spec.label}的{target_desc}发送：{content}，确认发送吗？"
+        return StepExecutionResult(
+            ok=True,
+            action="chat_draft",
+            method_used=method_used,
+            summary=f"已填好：{content}",
+            needs_confirm=True,
+            confirm_prompt=confirm_prompt,
+            confirm_options=["发送", "清空", "先念一遍", "取消"],
+            data={
+                "app": spec.label,
+                "contact": matched_contact,
+                "text": content,
+                "sent": False,
+                "verified": True,
+            },
+            latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+        )
+
+    async def confirm_send(self, *, token: CancellationToken | None = None) -> StepExecutionResult:
+        """Send the currently held draft ONLY after explicit user confirmation, verifying input cleared."""
+        draft = self.active_draft
+        if draft is None or draft.is_expired():
+            return StepExecutionResult(ok=False, action="chat_send", error="没有待发送的草稿")
+        spec = normalize_chat_app(draft.app)
+        win, err = await self._ensure_focused(spec, token=token)
+        if win is None:
+            return StepExecutionResult(ok=False, action="chat_send", error=err)
+        self.desktop.send_hotkey(spec.send_hotkey)
+        await cancellable_sleep(0.3, token=token)
+        sent_text = draft.text
+        target = draft.contact or "当前聊天框"
+
+        # On real Win32 windows, verify the message actually left the input box!
+        if self._is_real_hwnd(win.hwnd):
+            uia_after = self._read_focused_edit_value()
+            if uia_after is not None and sent_text in uia_after:
+                ctx = await asyncio.to_thread(inspect_chat_window, win.hwnd, spec.label)
+                if ctx.send_button_xy is not None:
+                    self.desktop.mouse_action("click", x=ctx.send_button_xy[0], y=ctx.send_button_xy[1])
+                    await cancellable_sleep(0.3, token=token)
+                uia_retry = self._read_focused_edit_value()
+                if uia_retry is not None and sent_text in uia_retry:
+                    return StepExecutionResult(
+                        ok=False,
+                        action="chat_send",
+                        error="按下回车后消息仍在输入框（可能设为Ctrl+Enter发送），请手动确认",
+                    )
+
+        self.active_draft = None
+        return StepExecutionResult(
+            ok=True,
+            action="chat_send",
+            method_used="confirmed_hotkey",
+            summary=f"已发送给{target}",
+            data={"app": spec.label, "contact": target, "text": sent_text, "sent": True},
+        )
+
+    async def clear_and_retype(self, new_text: str = "", *, token: CancellationToken | None = None) -> StepExecutionResult:
+        """Clear the active chat input box ONLY when the chat window is verified foreground."""
+        draft = self.active_draft
+        if draft is not None and not draft.is_expired():
+            spec = normalize_chat_app(draft.app)
+            win, err = await self._ensure_focused(spec, token=token)
+            if win is None:
+                return StepExecutionResult(ok=False, action="chat_clear", error=f"无法切换到{spec.label}窗口，已取消清空避免误删其他内容：{err}")
+            if draft.input_xy is not None:
+                self.desktop.mouse_action("click", x=draft.input_xy[0], y=draft.input_xy[1])
+                await cancellable_sleep(0.15, token=token)
+        else:
+            # No active draft -> refuse to send Ctrl+A + Backspace unless foreground IS a chat app!
+            active = self.sensor.get_active_window_meta()
+            if not is_chat_app_window(active.title, active.process):
+                return StepExecutionResult(ok=False, action="chat_clear", error="当前前台不是聊天软件窗口，已拒绝执行清空")
+
+        self.desktop.send_hotkey("ctrl+a")
+        await cancellable_sleep(0.08, token=token)
+        self.desktop.send_hotkey("backspace")
+        await cancellable_sleep(0.1, token=token)
+
+        replacement = (new_text or "").strip()
+        if not replacement:
+            if draft is not None:
+                draft.text = ""
+            return StepExecutionResult(
+                ok=True,
+                action="chat_clear",
+                method_used="hotkey_clear",
+                summary="输入框已清空",
+                data={"cleared": True, "text": ""},
+            )
+
+        prev_clip = _win32_get_clipboard()
+        prev_formats = _win32_snapshot_clipboard_formats() if prev_clip is None else []
+        try:
+            if not _win32_set_clipboard(replacement):
+                return StepExecutionResult(ok=False, action="chat_clear", error="写入剪贴板失败")
+            self.desktop.send_hotkey("ctrl+v")
+            await asyncio.sleep(0.2)
+        finally:
+            if prev_clip is not None:
+                _win32_set_clipboard(prev_clip)
+            elif prev_formats:
+                _win32_restore_clipboard_formats(prev_formats)
+
+        if draft is not None:
+            draft.text = replacement
+            draft.created_at = time.monotonic()
+            target_desc = draft.contact or "当前聊天框"
+            prompt = f"已重新填入给{draft.app_label}的{target_desc}：{replacement}，确认发送吗？"
+        else:
+            prompt = f"已重新填入：{replacement}，确认发送吗？"
+        return StepExecutionResult(
+            ok=True,
+            action="chat_clear",
+            method_used="clipboard_retype",
+            summary="已重新填好",
+            needs_confirm=True,
+            confirm_prompt=prompt,
+            confirm_options=["发送", "清空", "先念一遍", "取消"],
+            data={"cleared": True, "text": replacement, "sent": False},
+        )
+
+    def read_draft(self) -> StepExecutionResult:
+        draft = self.active_draft
+        if draft is None or draft.is_expired() or not draft.text:
+            return StepExecutionResult(ok=False, action="chat_read_draft", error="当前没有待确认的草稿")
+        target_desc = draft.contact or "当前聊天框"
+        return StepExecutionResult(
+            ok=True,
+            action="chat_read_draft",
+            method_used="memory",
+            summary=draft.text,
+            needs_confirm=True,
+            confirm_prompt=f"当前准备发给{draft.app_label}的{target_desc}：{draft.text}，要发送吗？",
+            confirm_options=["发送", "清空", "取消"],
+            data={"app": draft.app_label, "contact": target_desc, "text": draft.text},
+        )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
-import webbrowser
+import subprocess
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 import psutil
 
 from jarvis.core.cancellation import CancellationToken
+from jarvis.os_control.windows import resolve_app_executable
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 
@@ -51,8 +52,11 @@ def register_system_tools(
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             return ToolResult(name="open_url", ok=False, summary="仅支持打开合法的 http/https 链接。")
-        webbrowser.open(url)
-        return ToolResult(name="open_url", ok=True, summary=f"已在默认浏览器中打开: {url}")
+        exe = resolve_app_executable("浏览器")
+        if exe is None:
+            return ToolResult(name="open_url", ok=False, summary="没找到浏览器，请告诉我安装路径")
+        subprocess.Popen([str(exe), url], shell=False)
+        return ToolResult(name="open_url", ok=True, summary=f"已在浏览器中打开: {url}")
 
     async def _set_reminder(args: dict[str, Any], __: CancellationToken | None) -> ToolResult:
         message = str(args.get("message", "")).strip()

@@ -1,0 +1,658 @@
+"""GUITaskManager: single-active-task loop, mid-flight interrupt/replan, queue(max=3), safety & replay."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from typing import Any
+
+from jarvis.config import PROJECT_ROOT, AppConfig
+from jarvis.core.cancellation import CancellationToken
+from jarvis.core.events import EventBus, EventType
+from jarvis.core.state import JarvisState, StateMachine
+from jarvis.gui_agent.audit import StepLogger
+from jarvis.gui_agent.executor import (
+    ActionExecutor,
+    BrowserAdapter,
+    ChatAdapter,
+    ExecutionContext,
+    FileDesktopAdapter,
+    VideoAdapter,
+)
+from jarvis.gui_agent.models import ActionPlan, ActionType, GUIAction, PlatformNotSupportedError, StepExecutionResult, TaskRecord, TaskStatus
+from jarvis.gui_agent.narrator import GUINarrator, SlowProgressWatchdog
+from jarvis.gui_agent.planner import ActionPlanner
+from jarvis.gui_agent.safety import (
+    AppWhitelistGuard,
+    EmergencyStopController,
+    MouseTakeoverMonitor,
+)
+from jarvis.gui_agent.sensing import ScreenSensor
+from jarvis.gui_agent.verifier import ActionVerifier
+from jarvis.llm.base import LLMProvider
+from jarvis.os_control.browser_cdp import EdgeCDPController
+from jarvis.os_control.desktop import DesktopController
+from jarvis.os_control.windows import AppLauncher
+
+_INTERRUPT_MODIFY_RE = re.compile(r"(停一下|等一下|等等|停|不对|改成|换成|改为|别发|先别|取消|算了)")
+_PURE_PAUSE_RE = re.compile(r"^(?:停|停一下|先停一下|等一下|等等|暂停|先别动|慢着)[吧啊呀。！!\s]*$")
+_RESUME_RE = re.compile(r"^(?:继续|你继续|你继续吧|恢复|接着做|继续执行)[吧啊。！!\s]*$")
+_SUPPLEMENT_RE = re.compile(r"(顺便|再帮我|还要|同时|顺带)")
+_REPLAY_QUERY_RE = re.compile(r"(刚才那几步|重放给我看|操作回放|回放一下|重放步骤)")
+_CONFIRM_YES_RE = re.compile(r"^(?:发送|发出去|确认发送|确认|允许|可以|好的|发吧|直接发|发过去|嗯发吧)[吧啊。！!]*$")
+_CONFIRM_NO_RE = re.compile(r"^(?:取消|不发|不要发|别发|算了|拒绝|不允许)[吧啊。！!]*$")
+_CLEAR_RE = re.compile(r"^(?:清空|清空输入框|删掉|全删|清掉)[吧啊。！!]*$")
+_READ_DRAFT_RE = re.compile(r"^(?:先念一遍|念一遍|读一下|读一遍|念给我听)[吧啊。！!]*$")
+
+
+def classify_mid_task_input(text: str) -> str:
+    """Classify new input arriving while a GUI task is running.
+
+    Returns one of: 'interrupt_modify' | 'merge_supplement' | 'queue_new'.
+    """
+    t = (text or "").strip()
+    if _INTERRUPT_MODIFY_RE.search(t):
+        return "interrupt_modify"
+    if _SUPPLEMENT_RE.search(t):
+        return "merge_supplement"
+    return "queue_new"
+
+
+class GUITaskManager:
+    """Coordinates all 5 GUI Agent layers with single-task execution, queue(max=3), and safety."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        events: EventBus,
+        state_machine: StateMachine,
+        llm: LLMProvider | None = None,
+        desktop: DesktopController | None = None,
+        launcher: AppLauncher | None = None,
+        browser_cdp: EdgeCDPController | None = None,
+        speak_fn: Callable[[str], Any] | None = None,
+        sensor: ScreenSensor | None = None,
+        executor: ActionExecutor | None = None,
+        planner: ActionPlanner | None = None,
+        verifier: ActionVerifier | None = None,
+        logger: StepLogger | None = None,
+    ) -> None:
+        self.config = config
+        self.events = events
+        self.state_machine = state_machine
+        self._speak_fn = speak_fn
+
+        g = config.gui_agent
+        self.desktop = desktop or DesktopController()
+        self.launcher = launcher or AppLauncher(custom_paths=g.app_paths)
+        self.browser_cdp = browser_cdp or EdgeCDPController()
+
+        shot_dir = PROJECT_ROOT / g.screenshot_dir
+        log_dir = PROJECT_ROOT / g.log_dir
+        self.sensor = sensor or ScreenSensor(
+            desktop=self.desktop,
+            screenshot_dir=shot_dir,
+            preferred_backends=list(g.ocr_backends),
+        )
+        self.narrator = GUINarrator(
+            state_machine,
+            speak_fn=speak_fn,
+            log_fn=lambda msg, lvl: events.log(msg, lvl),
+        )
+        self.emergency_stop = EmergencyStopController(on_stop=self._on_emergency_stop)
+        self.mouse_monitor = MouseTakeoverMonitor(
+            threshold_px=g.mouse_takeover_threshold_px,
+            on_takeover=self._on_mouse_takeover,
+        )
+        self.whitelist = AppWhitelistGuard(list(g.allowed_apps))
+
+        if executor is not None:
+            self.executor = executor
+            self.chat = executor.chat
+        else:
+            browser = BrowserAdapter(
+                self.desktop,
+                self.browser_cdp,
+                self.sensor,
+                default_mode=g.browser_mode,
+                on_announce=self.narrator.announce_progress,
+            )
+            self.chat = ChatAdapter(self.desktop, self.launcher, self.sensor)
+            video = VideoAdapter(self.desktop, self.launcher, browser, self.sensor)
+            files = FileDesktopAdapter(self.desktop, self.launcher, self.sensor, screenshot_dir=shot_dir)
+            self.executor = ActionExecutor(
+                desktop=self.desktop,
+                sensor=self.sensor,
+                browser=browser,
+                chat=self.chat,
+                video=video,
+                files=files,
+                whitelist=self.whitelist,
+                emergency_stop=self.emergency_stop,
+                mouse_monitor=self.mouse_monitor,
+            )
+
+        self.planner = planner or ActionPlanner(
+            llm=llm,
+            default_browser_mode=g.browser_mode,
+            allow_public_screen_summary=getattr(g, "allow_public_llm_screen_summary", False),
+        )
+        self.verifier = verifier or ActionVerifier(max_retries=g.max_retries_per_step)
+        self.logger = logger or StepLogger(log_dir=log_dir)
+
+        self._queue: deque[str] = deque()
+        self._active_task: TaskRecord | None = None
+        self._active_token: CancellationToken | None = None
+        self._remaining_steps: list[GUIAction] = []
+        self._paused_steps: list[GUIAction] = []
+        self._paused_goal: str = ""
+        self._pending_correction: str | None = None
+        self._state_lock = threading.RLock()
+        self._correction_seq = 0
+        self._pending_confirm_action: GUIAction | None = None
+        self._pending_confirm_app: str = ""
+        self._approved_apps: set[str] = set()
+        self._last_task_summary: str = ""
+        self._running_flag = False
+
+    def update_config(self, config: AppConfig, llm: LLMProvider | None = None) -> None:
+        self.config = config
+        g = config.gui_agent
+        self.whitelist.update(list(g.allowed_apps))
+        self.launcher.set_custom_paths(g.app_paths)
+        self.verifier.max_retries = max(0, int(g.max_retries_per_step))
+        self.planner.default_browser_mode = "managed" if g.browser_mode == "managed" else "daily"
+        self.planner.allow_public_screen_summary = bool(getattr(g, "allow_public_llm_screen_summary", False))
+        if llm is not None:
+            self.planner.llm = llm
+        self.mouse_monitor.threshold_px = max(6, int(g.mouse_takeover_threshold_px))
+
+    @property
+    def is_running(self) -> bool:
+        return self._running_flag
+
+    @property
+    def has_pending_confirm(self) -> bool:
+        return self._pending_confirm_action is not None or (
+            self.chat.active_draft is not None and not self.chat.active_draft.is_expired()
+        )
+
+    @property
+    def is_task_active(self) -> bool:
+        return self._running_flag or self.has_pending_confirm
+
+    @property
+    def queue_size(self) -> int:
+        return len(self._queue)
+
+    def _on_emergency_stop(self, reason: str) -> None:
+        if self._active_token is not None:
+            self._active_token.cancel(reason or "已暂停")
+        self.mouse_monitor.stop()
+        if self._active_task is not None:
+            self._active_task.status = TaskStatus.PAUSED
+        self.narrator.announce_paused(reason or "已暂停")
+        self.events.emit(EventType.GUI_TASK_PAUSED, {"reason": reason or "已暂停"})
+
+    def _on_mouse_takeover(self, reason: str) -> None:
+        if not self._running_flag:
+            return
+        self.emergency_stop.trigger(reason or "已暂停，你接管了")
+
+    def pause(self, reason: str = "已暂停") -> dict[str, Any]:
+        self.emergency_stop.trigger(reason)
+        return self.status()
+
+    def resume(self) -> dict[str, Any]:
+        self.emergency_stop.reset()
+        self.state_machine.transition(JarvisState.IDLE)
+        return self.status()
+
+    def is_replay_query(self, text: str) -> bool:
+        return bool(_REPLAY_QUERY_RE.search(text or ""))
+
+    def get_replay(self) -> dict[str, Any]:
+        replay = self.logger.get_latest_replay()
+        self.events.emit(EventType.GUI_REPLAY_READY, replay)
+        return replay
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "running": self._running_flag,
+            "state": self.state_machine.state.value,
+            "stopped": self.emergency_stop.is_stopped,
+            "stop_reason": self.emergency_stop.reason,
+            "queue_size": len(self._queue),
+            "queued_goals": list(self._queue),
+            "has_active_draft": bool(self.chat.active_draft and not self.chat.active_draft.is_expired()),
+            "active_task": self._active_task.model_dump(mode="json") if self._active_task else None,
+            "last_summary": self._last_task_summary,
+        }
+
+    async def handle_user_input(self, text: str, *, token: CancellationToken | None = None) -> str:
+        """Primary entrypoint for GUI utterances: handles replay, confirmations, mid-flight interrupts, queuing, and execution."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return ""
+
+        # 1. Replay query
+        if self.is_replay_query(cleaned):
+            replay = self.get_replay()
+            msg = str(replay.get("summary") or "暂无可回放的操作记录。")
+            if self._speak_fn:
+                self._speak_fn(msg[:40])
+            return msg
+
+        # 2. If a task is currently running -> pure pause, interrupt/modify, merge, or queue (max 3)
+        if self._running_flag:
+            if _PURE_PAUSE_RE.match(cleaned):
+                with self._state_lock:
+                    self._paused_steps = list(self._remaining_steps)
+                    self._paused_goal = self._active_task.goal if self._active_task else ""
+                    self._pending_correction = None
+                    self._correction_seq += 1
+                self.pause("已暂停")
+                return "已暂停，请说后续指示。"
+            kind = classify_mid_task_input(cleaned)
+            if kind == "interrupt_modify":
+                with self._state_lock:
+                    self._pending_correction = cleaned
+                    self._correction_seq += 1
+                    tok = self._active_token
+                if tok is not None:
+                    tok.cancel("redirect")
+                self.narrator.announce_progress("收到，马上改方向")
+                return "收到，正在按你的修正调整计划。"
+            if kind == "merge_supplement":
+                with self._state_lock:
+                    self._pending_correction = f"顺便补充：{cleaned}"
+                    self._correction_seq += 1
+                    tok = self._active_token
+                if tok is not None:
+                    tok.cancel("supplement")
+                self.narrator.announce_progress("已合并进当前任务")
+                return "已合并进当前任务。"
+            max_q = self.config.gui_agent.max_task_queue
+            if len(self._queue) >= max_q:
+                msg = f"队列已满（最多{max_q}个），这条先不排了"
+                self.narrator.announce_progress(msg)
+                return msg
+            self._queue.append(cleaned)
+            msg = "先排队，做完这个就办"
+            self.narrator.announce_progress(msg)
+            return msg
+
+        # 2b. If paused with saved remaining steps -> resume or redirect cleanly
+        if self._paused_steps:
+            if _RESUME_RE.match(cleaned):
+                saved_steps = list(self._paused_steps)
+                saved_goal = self._paused_goal or "继续任务"
+                self._paused_steps.clear()
+                self._paused_goal = ""
+                return await self._run_steps_plan(ActionPlan(goal=saved_goal, steps=saved_steps, source="replan", browser_mode=self.config.gui_agent.browser_mode), external_token=token)  # type: ignore[arg-type]
+            if _INTERRUPT_MODIFY_RE.search(cleaned):
+                saved_steps = list(self._paused_steps)
+                saved_goal = self._paused_goal or cleaned
+                self._paused_steps.clear()
+                self._paused_goal = ""
+                try:
+                    replanned = await self.planner.replan_remaining(saved_goal, saved_steps, cleaned, None, token=token)
+                    return await self._run_steps_plan(replanned, external_token=token)
+                except Exception:
+                    return await self.run_goal(cleaned, external_token=token)
+
+        # 3. Pending confirmation / chat draft follow-up
+        if self.has_pending_confirm:
+            if _READ_DRAFT_RE.match(cleaned):
+                r = await self.executor.execute(GUIAction(action=ActionType.CHAT_READ_DRAFT))
+                if r.ok and r.confirm_prompt:
+                    self.narrator.announce_high_risk_confirm(r.confirm_prompt)
+                    return r.confirm_prompt
+                return r.error or "当前没有待确认内容。"
+            if _CLEAR_RE.match(cleaned):
+                r = await self.executor.execute(GUIAction(action=ActionType.CHAT_CLEAR, text=""))
+                self._pending_confirm_action = None
+                self.narrator.announce_done(r.summary or "输入框已清空")
+                return r.summary or "输入框已清空"
+            if _CONFIRM_NO_RE.match(cleaned):
+                self._pending_confirm_action = None
+                self.chat.active_draft = None
+                self.narrator.announce_done("已取消操作")
+                return "已取消操作。"
+            if _CONFIRM_YES_RE.match(cleaned):
+                if self._pending_confirm_action is not None:
+                    act = self._pending_confirm_action
+                    self._pending_confirm_action = None
+                    if self._pending_confirm_app:
+                        self._approved_apps.add(self._pending_confirm_app.lower())
+                        self._pending_confirm_app = ""
+                    return await self._execute_single_confirmed(act, token=token)
+                if self.chat.active_draft is not None and not self.chat.active_draft.is_expired():
+                    return await self._execute_single_confirmed(GUIAction(action=ActionType.CHAT_SEND), token=token)
+
+        # 4. Run as new task (and drain any queued tasks after completion)
+        reply = await self.run_goal(cleaned, external_token=token)
+        while self._queue and not self.emergency_stop.is_stopped:
+            next_goal = self._queue.popleft()
+            self.narrator.announce_start(f"开始排队任务：{next_goal[:8]}")
+            reply = await self.run_goal(next_goal, external_token=token)
+        return reply
+
+    async def resume_paused_task(self, *, token: CancellationToken | None = None) -> str:
+        """Resume saved paused steps after emergency stop or mouse takeover."""
+        with self._state_lock:
+            if not self._paused_steps:
+                self.resume()
+                return "当前没有待恢复的暂停任务。"
+            saved_steps = list(self._paused_steps)
+            saved_goal = self._paused_goal or "继续任务"
+            self._paused_steps.clear()
+            self._paused_goal = ""
+        return await self._run_steps_plan(
+            ActionPlan(goal=saved_goal, steps=saved_steps, source="replan", browser_mode=self.config.gui_agent.browser_mode),  # type: ignore[arg-type]
+            external_token=token,
+        )
+
+    async def _execute_single_confirmed(self, action: GUIAction, *, token: CancellationToken | None = None) -> str:
+        self.emergency_stop.reset()
+        ctx = ExecutionContext(
+            token=token,
+            browser_mode=self.config.gui_agent.browser_mode,
+            approved_high_risk=True,
+            confirm_before_send=self.config.gui_agent.confirm_before_send,
+            approved_apps=set(self._approved_apps),
+            on_speak=self.narrator.announce_progress,
+        )
+        self.narrator.announce_start("正在执行确认操作")
+        res = await self.executor.execute(action, ctx)
+        if res.ok:
+            msg = res.summary or "已执行完成"
+            self.narrator.announce_done(msg)
+            return msg
+        msg = res.error or "执行失败"
+        self.narrator.announce_error(msg)
+        return msg
+
+    async def _run_steps_plan(self, plan: ActionPlan, *, external_token: CancellationToken | None = None) -> str:
+        self.emergency_stop.reset()
+        self._running_flag = True
+        self._pending_correction = None
+        record = TaskRecord(goal=plan.goal, status=TaskStatus.RUNNING, plan=plan, total_steps=len(plan.steps))
+        self._active_task = record
+        self._active_token = external_token.child() if external_token is not None else CancellationToken()
+        self.events.emit(EventType.GUI_TASK_STARTED, {"task_id": record.task_id, "goal": plan.goal})
+        self.narrator.announce_start(f"继续：{plan.goal[:11]}")
+        return await self._execute_plan_loop(record, plan, external_token=external_token)
+
+    async def run_goal(self, goal: str, *, external_token: CancellationToken | None = None) -> str:
+        self.emergency_stop.reset()
+        self._running_flag = True
+        self._pending_correction = None
+        record = TaskRecord(goal=goal, status=TaskStatus.RUNNING)
+        self._active_task = record
+        self._active_token = external_token.child() if external_token is not None else CancellationToken()
+
+        self.events.emit(EventType.GUI_TASK_STARTED, {"task_id": record.task_id, "goal": goal})
+        self.narrator.announce_start(f"开始：{goal[:11]}")
+
+        # Observe BEFORE planning (never act blindly!)
+        try:
+            obs = self.sensor.observe(capture_screenshot=False, include_controls=True, include_ocr=False)
+        except Exception:
+            obs = None
+
+        if obs is not None and obs.sensitive_blocked:
+            self._running_flag = False
+            record.status = TaskStatus.FAILED
+            record.last_error = "这个页面我不碰"
+            self.narrator.announce_error(f"这个页面我不碰：{obs.block_reason}")
+            return f"这个页面我不碰（{obs.block_reason}）。"
+
+        try:
+            plan = await self.planner.plan(
+                goal,
+                obs,
+                has_active_draft=bool(self.chat.active_draft and not self.chat.active_draft.is_expired()),
+                token=self._active_token,
+            )
+        except Exception as exc:
+            self._running_flag = False
+            record.status = TaskStatus.FAILED
+            record.last_error = str(exc)
+            msg = f"未能规划任务：{exc}"
+            self.narrator.announce_error(msg)
+            return msg
+
+        record.plan = plan
+        record.total_steps = len(plan.steps)
+        return await self._execute_plan_loop(record, plan, external_token=external_token)
+
+    async def _execute_plan_loop(self, record: TaskRecord, plan: ActionPlan, *, external_token: CancellationToken | None = None) -> str:
+        goal = record.goal
+        watchdog = SlowProgressWatchdog(self.narrator, timeout_seconds=self.config.gui_agent.slow_progress_seconds)
+        if self.config.gui_agent.mouse_takeover_enabled:
+            self.mouse_monitor.start()
+
+        try:
+            watchdog.start()
+            self._remaining_steps = list(plan.steps)
+            step_idx = 0
+            last_output = ""
+
+            while self._remaining_steps:
+                watchdog.pulse()
+
+                # Check mid-flight user correction BEFORE next step (locked & versioned for consecutive interrupts)
+                with self._state_lock:
+                    corr = self._pending_correction
+                    seq = self._correction_seq
+                    if corr:
+                        self._pending_correction = None
+                if corr:
+                    if _PURE_PAUSE_RE.match(corr):
+                        with self._state_lock:
+                            self._paused_steps = list(self._remaining_steps)
+                            self._paused_goal = record.goal
+                        record.status = TaskStatus.PAUSED
+                        self.narrator.announce_paused("已暂停")
+                        return "已暂停，请说后续指示。"
+                    self._active_token = external_token.child() if external_token is not None else CancellationToken()
+                    try:
+                        cur_obs = self.sensor.observe(capture_screenshot=False, include_controls=True)
+                    except Exception:
+                        cur_obs = None
+                    try:
+                        replanned = await self.planner.replan_remaining(goal, self._remaining_steps, corr, cur_obs, token=self._active_token)
+                    except Exception:
+                        with self._state_lock:
+                            if self._correction_seq != seq:
+                                continue
+                            self._paused_steps = list(self._remaining_steps)
+                            self._paused_goal = record.goal
+                        record.status = TaskStatus.PAUSED
+                        self.narrator.announce_paused("已暂停，请重说指令")
+                        return "已暂停，没听清要怎么改，请直接告诉我新指令。"
+                    with self._state_lock:
+                        if self._correction_seq != seq:
+                            # A newer interrupt arrived while replanning -> discard stale intermediate plan!
+                            continue
+                    # Clear stale chat draft when redirecting to a different contact
+                    new_contacts = {s.contact.strip().lower() for s in replanned.steps if s.action == ActionType.CHAT_DRAFT and s.contact.strip()}
+                    if self.chat.active_draft is not None and new_contacts:
+                        if (self.chat.active_draft.contact or "").strip().lower() not in new_contacts:
+                            self.chat.active_draft = None
+                    self._remaining_steps = list(replanned.steps)
+                    record.goal = replanned.goal
+                    record.total_steps = step_idx + len(self._remaining_steps)
+                    self.narrator.announce_progress("计划已调整")
+                    continue
+
+                if self.emergency_stop.is_stopped:
+                    self._paused_steps = list(self._remaining_steps)
+                    self._paused_goal = record.goal
+                    record.status = TaskStatus.PAUSED
+                    return self.emergency_stop.reason or "已暂停"
+
+                action = self._remaining_steps[0]
+                ctx = ExecutionContext(
+                    token=self._active_token,
+                    browser_mode=plan.browser_mode,
+                    approved_high_risk=False,
+                    confirm_before_send=self.config.gui_agent.confirm_before_send,
+                    approved_apps=set(self._approved_apps),
+                    on_speak=self.narrator.announce_progress,
+                )
+
+                self.events.emit(
+                    EventType.GUI_STEP_PROGRESS,
+                    {"task_id": record.task_id, "step_index": step_idx, "action": action.to_compact_dict()},
+                )
+
+                # Execute with max retries (default 2 -> halt on 3rd failure)
+                passed = False
+                final_res = None
+                final_ver = None
+                max_attempts = 1 + self.config.gui_agent.max_retries_per_step
+
+                for attempt in range(1, max_attempts + 1):
+                    try:
+                        res = await self.executor.execute(action, ctx)
+                    except PlatformNotSupportedError as exc:
+                        msg = str(exc)
+                        err_res = StepExecutionResult(ok=False, action=action.action.value, error=msg)
+                        record.status = TaskStatus.FAILED
+                        record.last_error = msg
+                        self.logger.log_step(record.task_id, step_idx, action, err_res, attempt=attempt)
+                        self.narrator.announce_error(msg)
+                        return msg
+                    watchdog.pulse()
+
+                    # Check if a mid-flight correction arrived during execution!
+                    if self._pending_correction:
+                        final_res = res
+                        break
+
+                    if res.paused or self.emergency_stop.is_stopped:
+                        with self._state_lock:
+                            self._paused_steps = list(self._remaining_steps)
+                            self._paused_goal = record.goal
+                        record.status = TaskStatus.PAUSED
+                        self.logger.log_step(record.task_id, step_idx, action, res, attempt=attempt)
+                        return res.error or self.emergency_stop.reason or "已暂停"
+
+                    if res.sensitive_blocked:
+                        record.status = TaskStatus.FAILED
+                        record.last_error = res.error or "这个页面我不碰"
+                        self.logger.log_step(record.task_id, step_idx, action, res, attempt=attempt)
+                        self.narrator.announce_error(f"这个页面我不碰：{res.error}")
+                        return f"这个页面我不碰（{res.error}）。"
+
+                    # Re-observe after step (non-sensitive only)
+                    try:
+                        post_obs = self.sensor.observe(capture_screenshot=False, include_controls=False, include_ocr=False)
+                    except Exception:
+                        post_obs = None
+
+                    ver = self.verifier.verify(action, res, attempt=attempt, observation=post_obs)
+                    step_shot = str(res.data.get("screenshot_path") or "") or (post_obs.screenshot_path if post_obs else None)
+                    self.logger.log_step(
+                        record.task_id,
+                        step_idx,
+                        action,
+                        res,
+                        verification=ver,
+                        screenshot_path=step_shot,
+                        attempt=attempt,
+                    )
+                    final_res = res
+                    final_ver = ver
+                    if ver.passed:
+                        passed = True
+                        break
+                    if not ver.should_retry:
+                        break
+                    self.narrator.announce_progress(f"重试第{attempt}次")
+                    await asyncio.sleep(0.35)
+
+                if self._pending_correction:
+                    continue
+
+                assert final_res is not None
+                self.events.emit(
+                    EventType.GUI_STEP_DONE,
+                    {
+                        "task_id": record.task_id,
+                        "step_index": step_idx,
+                        "ok": passed,
+                        "summary": final_res.summary or final_res.error,
+                    },
+                )
+
+                if not passed:
+                    assert final_ver is not None
+                    record.status = TaskStatus.FAILED
+                    diag_obs = None
+                    try:
+                        # UIA-first fast diagnostic; only invoke WinRT OCR if UIA returned nothing and action is visual
+                        diag_obs = self.sensor.observe(
+                            capture_screenshot=False,
+                            include_controls=True,
+                            include_ocr=False,
+                        )
+                        if (diag_obs is None or not diag_obs.controls) and action.action not in (
+                            ActionType.OPEN_FOLDER,
+                            ActionType.OPEN_FILE,
+                        ):
+                            diag_obs = self.sensor.observe(
+                                capture_screenshot=True,
+                                save_screenshot=False,
+                                include_controls=True,
+                                include_ocr=True,
+                            )
+                    except Exception:
+                        diag_obs = post_obs if "post_obs" in locals() else None
+                    if diag_obs is None:
+                        diag_obs = post_obs if "post_obs" in locals() else None
+                    stuck = self.verifier.format_stuck_report(action, final_ver, diag_obs)
+                    record.last_error = stuck
+                    self.narrator.announce_error(stuck)
+                    return stuck
+
+                self._remaining_steps.pop(0)
+                step_idx += 1
+                record.completed_steps = step_idx
+                if final_res.summary:
+                    last_output = final_res.summary
+
+                # Pause cleanly for high-risk confirmation or chat draft confirmation (FULL clear sentence!)
+                if final_res.needs_confirm:
+                    record.status = TaskStatus.AWAITING_CONFIRM
+                    if action.action != ActionType.CHAT_DRAFT:
+                        self._pending_confirm_action = action
+                        if final_res.error.startswith("白名单拦截："):
+                            self._pending_confirm_app = final_res.error.split("：", 1)[1].strip()
+                    prompt = final_res.confirm_prompt or final_res.summary or "请确认是否继续？"
+                    self.narrator.announce_high_risk_confirm(prompt)
+                    return prompt
+
+                if final_res.summary and self._remaining_steps:
+                    self.narrator.announce_progress(final_res.summary)
+
+            record.status = TaskStatus.COMPLETED
+            summary = last_output or f"已完成：{record.goal}"
+            record.summary = summary
+            self._last_task_summary = summary
+            self.events.emit(EventType.GUI_TASK_COMPLETED, {"task_id": record.task_id, "summary": summary})
+            self.narrator.announce_done(summary)
+            return summary
+        finally:
+            watchdog.stop()
+            self.mouse_monitor.stop()
+            self._running_flag = False
+            self._active_token = None
+            self._remaining_steps = []

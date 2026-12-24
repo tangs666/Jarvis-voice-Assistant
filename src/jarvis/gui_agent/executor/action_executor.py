@@ -1,0 +1,403 @@
+"""Unified ActionExecutor entrypoint enforcing priority order, safety gates & wait_until conditions."""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import sys
+import time
+from collections.abc import Callable
+from ctypes import wintypes
+from dataclasses import dataclass, field
+from typing import Any
+
+from jarvis.core.cancellation import CancellationToken
+from jarvis.gui_agent.env_check import ensure_gui_platform_supported
+from jarvis.gui_agent.executor._wait import (
+    DEFAULT_WAIT_TIMEOUT_S,
+    cancellable_sleep,
+    capture_timeout_screenshot,
+)
+from jarvis.gui_agent.executor.browser_adapter import BrowserAdapter
+from jarvis.gui_agent.executor.chat_adapter import ChatAdapter
+from jarvis.gui_agent.executor.file_adapter import FileDesktopAdapter
+from jarvis.gui_agent.executor.video_adapter import VideoAdapter
+from jarvis.gui_agent.models import ActionType, GUIAction, StepExecutionResult
+from jarvis.gui_agent.safety import (
+    AppWhitelistGuard,
+    EmergencyStopController,
+    MouseTakeoverMonitor,
+    is_high_risk_action,
+)
+from jarvis.gui_agent.sensing.screen_sensor import ScreenSensor
+from jarvis.os_control.desktop import (
+    DesktopController,
+    _win32_get_clipboard,
+    _win32_restore_clipboard_formats,
+    _win32_set_clipboard,
+    _win32_snapshot_clipboard_formats,
+)
+
+
+@dataclass
+class ExecutionContext:
+    token: CancellationToken | None = None
+    browser_mode: str = "daily"
+    approved_high_risk: bool = False
+    confirm_before_send: bool = True
+    approved_apps: set[str] = field(default_factory=set)
+    on_speak: Callable[[str], Any] | None = None
+
+
+class ActionExecutor:
+    """Single `execute(action, ctx)` entrypoint for the GUI Agent execution layer.
+
+    Priority order: System API/CLI/CDP > UIAutomation > Clipboard paste > Key/Mouse simulation.
+    """
+
+    def __init__(
+        self,
+        *,
+        desktop: DesktopController,
+        sensor: ScreenSensor,
+        browser: BrowserAdapter,
+        chat: ChatAdapter,
+        video: VideoAdapter,
+        files: FileDesktopAdapter,
+        whitelist: AppWhitelistGuard,
+        emergency_stop: EmergencyStopController,
+        mouse_monitor: MouseTakeoverMonitor | None = None,
+    ) -> None:
+        self.desktop = desktop
+        self.sensor = sensor
+        self.browser = browser
+        self.chat = chat
+        self.video = video
+        self.files = files
+        self.whitelist = whitelist
+        self.emergency_stop = emergency_stop
+        self.mouse_monitor = mouse_monitor
+
+        if self.mouse_monitor is not None:
+            self.desktop.on_programmatic_move = self.mouse_monitor.mark_programmatic_move
+
+    def _check_aborted(self, ctx: ExecutionContext) -> StepExecutionResult | None:
+        if self.emergency_stop.is_stopped:
+            return StepExecutionResult(ok=False, action="aborted", paused=True, error=self.emergency_stop.reason or "已暂停")
+        if self.mouse_monitor is not None and self.mouse_monitor.was_triggered:
+            return StepExecutionResult(ok=False, action="aborted", paused=True, error="已暂停，你接管了")
+        if ctx.token is not None and ctx.token.is_cancelled:
+            return StepExecutionResult(ok=False, action="aborted", paused=True, error=ctx.token.reason or "已暂停")
+        return None
+
+    async def execute(self, action: GUIAction, ctx: ExecutionContext | None = None) -> StepExecutionResult:
+        context = ctx or ExecutionContext()
+        aborted = self._check_aborted(context)
+        if aborted is not None:
+            return aborted
+
+        if action.action not in (ActionType.SPEAK, ActionType.ASK_USER):
+            ensure_gui_platform_supported(action.action.value)
+
+        # Hard sensitive-window check before any GUI observation or input (except explicit speak/ask/open_folder)
+        active_win = None
+        if action.action not in (ActionType.SPEAK, ActionType.ASK_USER, ActionType.OPEN_FOLDER, ActionType.OPEN_FILE):
+            try:
+                active_win = self.sensor.get_active_window_meta()
+            except Exception:
+                active_win = None
+            blocked, reason = self.sensor.check_sensitive_block()
+            if blocked:
+                return StepExecutionResult(
+                    ok=False,
+                    action=action.action.value,
+                    sensitive_blocked=True,
+                    error=reason or "这个页面我不碰",
+                )
+
+        # Software whitelist check across app/window/input actions (skip Jarvis host processes)
+        app_target = (
+            action.app
+            or (action.target if action.action == ActionType.OPEN_APP else "")
+            or ((action.match or action.target) if action.action in (ActionType.FOCUS_WINDOW, ActionType.CLOSE_WINDOW) else "")
+            or (
+                (action.target or action.match)
+                if action.action == ActionType.WINDOW_CONTROL and (action.operation or "").lower() not in ("list", "minimize_all")
+                else ""
+            )
+        )
+        if not app_target and action.action in (ActionType.CLICK, ActionType.TYPE, ActionType.HOTKEY, ActionType.SCROLL):
+            proc = str(getattr(active_win, "process", "") or "").strip()
+            if proc and proc.lower() not in ("python.exe", "pythonw.exe", "msedgewebview2.exe"):
+                app_target = proc
+        if app_target and not self.whitelist.is_allowed(app_target) and app_target.lower() not in context.approved_apps:
+            return StepExecutionResult(
+                ok=False,
+                action=action.action.value,
+                needs_confirm=True,
+                confirm_prompt=f"软件「{app_target}」不在白名单内，允许操作吗？",
+                confirm_options=["允许", "取消"],
+                error=f"白名单拦截：{app_target}",
+            )
+
+        # High-risk action gate (chat_send, delete, pay, uninstall, close window, chat Enter, etc.)
+        high_risk, risk_reason = is_high_risk_action(
+            action,
+            active_window=active_win,
+            confirm_before_send=context.confirm_before_send,
+        )
+        if high_risk and not context.approved_high_risk:
+            prompt = action.question or f"即将执行高危操作（{risk_reason}），确认继续吗？"
+            if action.action == ActionType.CHAT_SEND:
+                draft = self.chat.active_draft
+                if draft is not None:
+                    prompt = f"准备给{draft.app_label}的{draft.contact or '当前聊天框'}发送：{draft.text}，确认发送吗？"
+            return StepExecutionResult(
+                ok=False,
+                action=action.action.value,
+                needs_confirm=True,
+                confirm_prompt=prompt,
+                confirm_options=["确认", "取消"],
+                error=f"等待高危确认：{risk_reason}",
+            )
+
+        t0 = time.perf_counter()
+        res = await self._dispatch(action, context)
+        if not res.latency_ms:
+            res.latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        return res
+
+    async def _dispatch(self, action: GUIAction, ctx: ExecutionContext) -> StepExecutionResult:
+        act = action.action
+
+        if act == ActionType.OPEN_APP:
+            return self.files.open_app(action.target or action.app)
+
+        if act == ActionType.FOCUS_WINDOW:
+            target = action.match or action.target or action.app
+            ok, msg = self.desktop.focus_window(target)
+            return StepExecutionResult(ok=ok, action=act.value, method_used="win32_focus", summary=msg if ok else "", error="" if ok else msg)
+
+        if act == ActionType.OPEN_URL:
+            target = action.url or action.target
+            query = str(action.value or action.text or "")
+            return await self.browser.open_url(target, search_query=query, mode=ctx.browser_mode, token=ctx.token)
+
+        if act == ActionType.BROWSER_TAB:
+            return await self.browser.tab_action(action.operation or "new", target=action.target, mode=ctx.browser_mode, token=ctx.token)
+
+        if act == ActionType.BROWSER_READ_TOP:
+            count = int(action.amount or 3)
+            query = str(action.value or action.text or "")
+            return await self.browser.read_top_results(query=query, count=count, mode=ctx.browser_mode, token=ctx.token)
+
+        if act == ActionType.CHAT_DRAFT:
+            return await self.chat.draft_message(action.app or "微信", action.contact, action.text, token=ctx.token)
+
+        if act == ActionType.CHAT_SEND:
+            return await self.chat.confirm_send(token=ctx.token)
+
+        if act == ActionType.CHAT_CLEAR:
+            return await self.chat.clear_and_retype(new_text=action.text, token=ctx.token)
+
+        if act == ActionType.CHAT_READ_DRAFT:
+            return self.chat.read_draft()
+
+        if act == ActionType.VIDEO_SWIPE:
+            return await self.video.swipe(direction=action.direction, count=action.amount, token=ctx.token)
+
+        if act == ActionType.OPEN_FOLDER:
+            return self.files.open_folder(action.path or action.target)
+
+        if act == ActionType.CLOSE_WINDOW:
+            target = action.target or action.match
+            ok, msg = self.desktop.window_action("close", target=target)
+            return StepExecutionResult(ok=ok, action=act.value, method_used="win32_close", summary=msg if ok else "", error="" if ok else msg)
+
+        if act == ActionType.WINDOW_CONTROL:
+            op = (action.operation or "list").strip().lower()
+            target = action.target or action.match
+            ok, msg = self.desktop.window_action(op, target=target)
+            return StepExecutionResult(ok=ok, action=act.value, method_used="win32_window", summary=msg if ok else "", error="" if ok else msg)
+
+        if act == ActionType.OPEN_FILE:
+            return self.files.open_file(action.path or action.target)
+
+        if act == ActionType.CLIPBOARD:
+            return self.files.clipboard_op(action.operation or "get", text=action.text)
+
+        if act == ActionType.SCREENSHOT:
+            return self.files.take_screenshot(save_path=action.path)
+
+        if act == ActionType.TYPE:
+            # ALWAYS prefer clipboard paste for Chinese / reliable Unicode input!
+            text = action.text
+            if not text:
+                return StepExecutionResult(ok=False, action=act.value, error="输入文字为空")
+            prev = _win32_get_clipboard()
+            prev_formats = _win32_snapshot_clipboard_formats() if prev is None else []
+            try:
+                if not _win32_set_clipboard(text):
+                    return StepExecutionResult(ok=False, action=act.value, error="写入剪贴板失败")
+                ok, msg = self.desktop.send_hotkey("ctrl+v")
+                # Wait for async target apps to consume WM_PASTE BEFORE restoring prior clipboard
+                if ok:
+                    await cancellable_sleep(0.18, token=ctx.token)
+            finally:
+                if prev is not None:
+                    _win32_set_clipboard(prev)
+                elif prev_formats:
+                    _win32_restore_clipboard_formats(prev_formats)
+            return StepExecutionResult(ok=ok, action=act.value, method_used="clipboard_paste", summary="已输入文字" if ok else "", error="" if ok else msg)
+
+        if act == ActionType.HOTKEY:
+            combo = "+".join(action.keys) if action.keys else action.target
+            ok, msg = self.desktop.send_hotkey(combo)
+            return StepExecutionResult(ok=ok, action=act.value, method_used="win32_sendinput", summary=msg if ok else "", error="" if ok else msg)
+
+        if act == ActionType.SCROLL:
+            return await self.browser.scroll(direction=action.direction, amount=action.amount, mode=ctx.browser_mode, token=ctx.token)
+
+        if act == ActionType.CLICK:
+            return await self._exec_click(action, ctx)
+
+        if act == ActionType.WAIT:
+            return await self._exec_wait(action, ctx)
+
+        if act == ActionType.SPEAK:
+            if ctx.on_speak is not None and action.text:
+                ctx.on_speak(action.text)
+            return StepExecutionResult(ok=True, action=act.value, method_used="tts_narrator", summary=action.text)
+
+        if act == ActionType.ASK_USER:
+            return StepExecutionResult(
+                ok=True,
+                action=act.value,
+                method_used="ask_user",
+                needs_confirm=True,
+                confirm_prompt=action.question or action.text,
+                confirm_options=list(action.options or ["确认", "取消"]),
+                summary=action.question or action.text,
+            )
+
+        return StepExecutionResult(ok=False, action=act.value, error=f"不支持的动作：{act.value}")
+
+    def is_point_occluded(self, x: int, y: int, expected_hwnd: int) -> tuple[bool, str]:
+        """Detect if another window (e.g. popup ad / modal) sits on top of the target click point."""
+        if sys.platform != "win32" or not expected_hwnd:
+            return False, ""
+        try:
+            user32 = ctypes.windll.user32
+            if not user32.IsWindow(int(expected_hwnd)):
+                return False, ""
+            pt = wintypes.POINT(int(x), int(y))
+            user32.WindowFromPoint.restype = wintypes.HWND
+            user32.GetAncestor.restype = wintypes.HWND
+            h_pt = user32.WindowFromPoint(pt)
+            if not h_pt:
+                return False, ""
+            root = int(user32.GetAncestor(h_pt, 2) or h_pt)  # GA_ROOT = 2
+            if root and root != int(expected_hwnd):
+                length = user32.GetWindowTextLengthW(root)
+                buf = ctypes.create_unicode_buffer(length + 1)
+                if length > 0:
+                    user32.GetWindowTextW(root, buf, length + 1)
+                other_title = buf.value.strip() or f"hwnd={root}"
+                return True, f"目标位置被窗口「{other_title}」遮挡，已取消点击"
+        except Exception:
+            pass
+        return False, ""
+
+    async def _exec_click(self, action: GUIAction, ctx: ExecutionContext) -> StepExecutionResult:
+        by = (action.by or "auto").lower()
+        val = action.value
+        active_hwnd = 0
+        try:
+            active_hwnd = int(self.sensor.get_active_window_meta().hwnd or 0)
+        except Exception:
+            active_hwnd = 0
+
+        # Priority 1: UIAutomation element by name (with popup occlusion guard!)
+        if by in ("auto", "uia", "text") and isinstance(val, str) and val.strip():
+            el = self.sensor.find_uia_element(val.strip())
+            if el is not None and el.rect is not None:
+                cx = (el.rect[0] + el.rect[2]) // 2
+                cy = (el.rect[1] + el.rect[3]) // 2
+                occluded, occ_reason = self.is_point_occluded(cx, cy, active_hwnd)
+                if occluded:
+                    return StepExecutionResult(ok=False, action="click", method_used="occlusion_guard", error=occ_reason)
+                ok, msg = self.desktop.mouse_action("click", x=cx, y=cy)
+                return StepExecutionResult(ok=ok, action="click", method_used="uia_click", summary=f"已点击{val}" if ok else "", error="" if ok else msg)
+
+        # Priority 2: Explicit coordinate click (multi-monitor virtual screen + occlusion guard)
+        if by == "coord" and isinstance(val, (list, tuple)) and len(val) == 2:
+            cx, cy = int(val[0]), int(val[1])
+            occluded, occ_reason = self.is_point_occluded(cx, cy, active_hwnd)
+            if occluded:
+                return StepExecutionResult(ok=False, action="click", method_used="occlusion_guard", error=occ_reason)
+            ok, msg = self.desktop.mouse_action("click", x=cx, y=cy)
+            return StepExecutionResult(ok=ok, action="click", method_used="coord_click", summary="已点击目标位置" if ok else "", error="" if ok else msg)
+
+        # Priority 3: OCR text click fallback (with occlusion guard)
+        if by in ("auto", "text") and isinstance(val, str) and val.strip():
+            obs = self.sensor.observe(capture_screenshot=True, include_controls=False, include_ocr=True)
+            if obs.sensitive_blocked:
+                return StepExecutionResult(ok=False, action="click", sensitive_blocked=True, error=obs.block_reason or "这个页面我不碰")
+            rect_base = obs.active_window.rect or (0, 0, 0, 0)
+            q = val.strip().lower()
+            for ln in obs.ocr_lines:
+                if q in str(ln.get("text", "")).lower():
+                    cx = rect_base[0] + int(ln.get("x", 0)) + int(ln.get("w", 0)) // 2
+                    cy = rect_base[1] + int(ln.get("y", 0)) + int(ln.get("h", 0)) // 2
+                    occluded, occ_reason = self.is_point_occluded(cx, cy, int(obs.active_window.hwnd or 0))
+                    if occluded:
+                        return StepExecutionResult(ok=False, action="click", method_used="occlusion_guard", error=occ_reason)
+                    ok, msg = self.desktop.mouse_action("click", x=cx, y=cy)
+                    return StepExecutionResult(ok=ok, action="click", method_used="ocr_click", summary=f"已点击{val}" if ok else "", error="" if ok else msg)
+
+        return StepExecutionResult(ok=False, action="click", method_used=by, error=f"找不到点击目标：{val}")
+
+    async def _exec_wait(self, action: GUIAction, ctx: ExecutionContext) -> StepExecutionResult:
+        until = (action.until or "").strip().lower()
+        target = str(action.value or action.target or "")
+        timeout = max(0.2, min(float(action.timeout_s or DEFAULT_WAIT_TIMEOUT_S), 120.0))
+        deadline = time.monotonic() + timeout
+        prev_img = None
+
+        while time.monotonic() < deadline:
+            aborted = self._check_aborted(ctx)
+            if aborted is not None:
+                return aborted
+            if not until:
+                if not await cancellable_sleep(min(timeout, 0.5), token=ctx.token):
+                    return self._check_aborted(ctx) or StepExecutionResult(ok=False, action="wait", paused=True, error="已暂停")
+                return StepExecutionResult(ok=True, action="wait", method_used="sleep", summary="等待完成")
+            if until in ("window_title_contains", "window_exists"):
+                win = self.desktop.find_window(target)
+                if win is not None and (until == "window_exists" or target.lower() in win.title.lower()):
+                    return StepExecutionResult(ok=True, action="wait", method_used="window_poll", summary=f"窗口已出现：{win.title}")
+            elif until == "element_exists":
+                if self.sensor.find_uia_element(target) is not None:
+                    return StepExecutionResult(ok=True, action="wait", method_used="uia_poll", summary=f"控件已出现：{target}")
+            elif until == "screen_stable":
+                try:
+                    cur_img = self.sensor.capture_screen_pil(region=None)
+                    if prev_img is not None and cur_img is not None:
+                        from jarvis.gui_agent.sensing.screen_sensor import compute_region_pixel_diff
+
+                        if compute_region_pixel_diff(prev_img, cur_img) < 0.01:
+                            return StepExecutionResult(ok=True, action="wait", method_used="screen_stable", summary="画面已稳定")
+                    prev_img = cur_img
+                except Exception:
+                    pass
+            if not await cancellable_sleep(0.2, token=ctx.token):
+                return self._check_aborted(ctx) or StepExecutionResult(ok=False, action="wait", paused=True, error="已暂停")
+
+        shot = capture_timeout_screenshot(self.sensor, f"wait_{until or 'cond'}")
+        return StepExecutionResult(
+            ok=False,
+            action="wait",
+            method_used=until or "timeout",
+            error=f"等待超时（{timeout:.1f}s）：{until}={target}",
+            data={"timeout_s": timeout, "screenshot_path": shot or ""},
+        )

@@ -57,6 +57,10 @@ class AudioRecorder:
         voiceprint: VoiceprintVerifier | None = None,
         on_voiceprint_event: Callable[[dict], None] | None = None,
         language: str = "zh",
+        wake_word_required: bool = False,
+        wake_window_seconds: float = 8.0,
+        on_wake: Callable[[], None] | None = None,
+        is_task_active_fn: Callable[[], bool] | None = None,
     ) -> None:
         self.config = config
         self.asr = asr
@@ -71,6 +75,11 @@ class AudioRecorder:
         self._voiceprint = voiceprint
         self._on_voiceprint_event = on_voiceprint_event
         self._language = language
+        self.wake_word_required = bool(wake_word_required)
+        self.wake_window_seconds = max(0.0, float(wake_window_seconds))
+        self._on_wake = on_wake
+        self._awake_until: float = 0.0
+        self._is_task_active_fn = is_task_active_fn
 
         self._analyzer = AudioAnalyzer(sample_rate=config.sample_rate, num_bands=32)
         self._vad_kind = "adaptive"
@@ -135,6 +144,10 @@ class AudioRecorder:
     def is_ptt_active(self) -> bool:
         with self._ptt_lock:
             return self._ptt_active
+
+    def extend_awake_window(self, seconds: float | None = None) -> None:
+        dur = self.wake_window_seconds if seconds is None else max(0.0, float(seconds))
+        self._awake_until = time.monotonic() + dur
 
     def start_ptt(self) -> bool:
         """Start Push-to-Talk capture (bypass VAD pause cut-off until stop_ptt is called)."""
@@ -443,6 +456,37 @@ class AudioRecorder:
                 if self._on_log:
                     self._on_log(f"声纹锁定拦截了非本人语音（相似度 {sim:.2f}）: {text[:24]}", "INFO")
                 return
+
+        # Listen-mode wake-word gate (bypassed during PTT, active GUI tasks, and awake window)
+        if text and self.wake_word_required and not from_ptt:
+            task_active = bool(self._is_task_active_fn and self._is_task_active_fn())
+            now_m = time.monotonic()
+            in_awake_window = now_m < self._awake_until
+            if not task_active:
+                low_txt = text.lower()
+                matched_ww = next((w for w in self.config.wake_words if w.strip() and w.strip().lower() in low_txt), None)
+                if matched_ww is not None:
+                    self.extend_awake_window()
+                    if self._on_wake is not None:
+                        try:
+                            self._on_wake()
+                        except Exception:
+                            pass
+                    # Strip leading wake word prefix cleanly
+                    idx = low_txt.find(matched_ww.strip().lower())
+                    remainder = text[idx + len(matched_ww.strip()) :].strip(" ，,、。！!？?")
+                    if not remainder:
+                        if self._on_status:
+                            self._on_status("我在，请说任务目标")
+                        return
+                    text = remainder
+                elif in_awake_window:
+                    # Keep conversation flowing smoothly for follow-up utterances inside awake window
+                    self.extend_awake_window()
+                else:
+                    if self._on_status:
+                        self._on_status("待命中（请说唤醒词“贾维斯/糖果”）...")
+                    return
 
         if self._on_status:
             self._on_status(f"⚡ 识别完成 ({asr_ms}ms): {text[:24]}" if text else "待命聆听中...")

@@ -2,33 +2,98 @@
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import sys
-import webbrowser
 
 from jarvis import __codename__
 from jarvis.config import load_config
 from jarvis.core.orchestrator import JarvisOrchestrator
+from jarvis.gui_agent.env_check import run_startup_self_check
+from jarvis.gui_agent.sensing.screen_sensor import enable_dpi_awareness
+from jarvis.os_control.hotkey import Win32GlobalHotkeyThread
+from jarvis.os_control.win32_tray import Win32TrayIcon
+from jarvis.os_control.windows import resolve_app_executable
 from jarvis.web_ui.server import JarvisWebServer
 
 
 def _open_browser_app(url: str) -> None:
-    for exe in ("msedge", "chrome", "chromium"):
-        path = shutil.which(exe)
-        if path:
-            try:
-                subprocess.Popen([path, f"--app={url}", "--window-size=1420,860"])
-                return
-            except Exception:
-                continue
-    webbrowser.open(url)
+    exe = resolve_app_executable("浏览器")
+    if exe is None:
+        print("没找到浏览器，请告诉我安装路径")
+        return
+    subprocess.Popen([str(exe), f"--app={url}", "--window-size=1420,860"], shell=False)
 
 
 def run_web_desktop(*, port: int = 8765, browser_only: bool = False) -> int:
+    enable_dpi_awareness()
     config = load_config()
+    report = run_startup_self_check(config)
+    print(report.summary_line)
+    if not report.has_gui_session:
+        print("[错误] 当前没有桌面会话，无法执行GUI操作")
+        return 1
+
     orchestrator = JarvisOrchestrator(config)
     orchestrator.start()
+    orchestrator.events.log(report.summary_line, "INFO")
+    if not report.platform_supported:
+        orchestrator.events.log("当前操作系统不支持桌面 GUI 自动操作，已降级为仅语音与联网问答模式。", "WARN")
+
+    window_ref: list[object] = [None]
+    force_quit = [False]
+    tray_ref: list[Win32TrayIcon | None] = [None]
+
+    def _show_window() -> None:
+        win = window_ref[0]
+        if win is None:
+            return
+        try:
+            win.show()  # type: ignore[attr-defined]
+            win.restore()  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+    def _quit_app() -> None:
+        force_quit[0] = True
+        win = window_ref[0]
+        if win is not None:
+            try:
+                win.destroy()  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
+    # Apply explicit startup mode (NO OS autostart, manual default!)
+    mode = config.gui_agent.startup_mode
+    if mode == "listen":
+        orchestrator.recorder.wake_word_required = True
+        orchestrator.set_listening(True)
+        orchestrator.events.log("启动模式：listen（唤醒词待命监听中）", "INFO")
+    elif mode == "resident":
+        tray = Win32TrayIcon(
+            tooltip=f"糖果 (Candy) · 贾维斯 {__codename__}",
+            on_show=_show_window,
+            on_exit=_quit_app,
+        )
+        if tray.start():
+            tray_ref[0] = tray
+            orchestrator.events.log("启动模式：resident（已启用系统托盘常驻，关闭窗口隐藏到托盘）", "INFO")
+        else:
+            orchestrator.events.log("启动模式：resident（系统托盘不可用，仍可通过全局热键唤起）", "WARN")
+    else:
+        orchestrator.events.log("启动模式：manual（默认待命，按热键/空格/点击开启任务，关窗退出）", "INFO")
+
+    # Register system-wide emergency stop hotkey (default Ctrl+Alt+Q) + global summon hotkey (Ctrl+Shift+J)
+    hotkey_thread = Win32GlobalHotkeyThread(on_warning=lambda msg: orchestrator.events.log(msg, "WARN"))
+    hotkey_thread.add(
+        config.gui_agent.emergency_stop_hotkey,
+        lambda: orchestrator.gui_agent.pause("已暂停"),
+    )
+    if config.ui.global_hotkey:
+        hotkey_thread.add(config.ui.global_hotkey, _show_window)
+    registered_hks = hotkey_thread.start()
+    if registered_hks:
+        orchestrator.events.log(f"全局热键已启用：{', '.join(registered_hks)}", "INFO")
+
     server = JarvisWebServer(orchestrator, port=port)
     orchestrator.run_coro(server.start(), timeout=10.0)
     print(f"[J.A.R.V.I.S. {__codename__}] WebGL2 HUD Server online: {server.url}")
@@ -42,7 +107,7 @@ def run_web_desktop(*, port: int = 8765, browser_only: bool = False) -> int:
         try:
             import webview
 
-            webview.create_window(
+            win = webview.create_window(
                 title=f"J.A.R.V.I.S. {__codename__}",
                 url=server.url,
                 width=1420,
@@ -51,6 +116,18 @@ def run_web_desktop(*, port: int = 8765, browser_only: bool = False) -> int:
                 background_color="#02050c",
                 text_select=True,
             )
+            window_ref[0] = win
+
+            def _on_closing() -> bool | None:
+                if orchestrator.config.gui_agent.startup_mode == "resident" and not force_quit[0]:
+                    try:
+                        win.hide()
+                    except Exception:
+                        pass
+                    return False  # Cancel close -> minimize to system tray
+                return None
+
+            win.events.closing += _on_closing
             webview.start(debug=False)
             return 0
         except Exception as exc:
@@ -61,6 +138,9 @@ def run_web_desktop(*, port: int = 8765, browser_only: bool = False) -> int:
     except (KeyboardInterrupt, EOFError):
         return 0
     finally:
+        hotkey_thread.stop()
+        if tray_ref[0] is not None:
+            tray_ref[0].stop()
         try:
             orchestrator.run_coro(server.stop(), timeout=5.0)
         except Exception:
@@ -69,12 +149,19 @@ def run_web_desktop(*, port: int = 8765, browser_only: bool = False) -> int:
 
 
 def run_qt_gui(*, start_mode: str | None = None) -> int:
+    enable_dpi_awareness()
+    config = load_config()
+    report = run_startup_self_check(config)
+    print(report.summary_line)
+    if not report.has_gui_session:
+        print("[错误] 当前没有桌面会话，无法执行GUI操作")
+        return 1
+
     from PyQt6.QtWidgets import QApplication
 
     from jarvis.ui.main_window import JarvisHUDWindow
     from jarvis.ui.theme import build_qss
 
-    config = load_config()
     if start_mode in ("hud", "orb", "helmet"):
         config.ui.start_mode = start_mode  # type: ignore[assignment]
 
@@ -83,6 +170,26 @@ def run_qt_gui(*, start_mode: str | None = None) -> int:
 
     orchestrator = JarvisOrchestrator(config)
     orchestrator.start()
+    orchestrator.events.log(report.summary_line, "INFO")
+    if not report.platform_supported:
+        orchestrator.events.log("当前操作系统不支持桌面 GUI 自动操作，已降级为仅语音与联网问答模式。", "WARN")
+
+    if not report.platform_supported:
+        orchestrator.events.log("当前操作系统不支持桌面 GUI 自动操作，已降级为仅语音与联网问答模式。", "WARN")
+
+    if config.gui_agent.startup_mode == "listen":
+        orchestrator.recorder.wake_word_required = True
+        orchestrator.set_listening(True)
+        orchestrator.events.log("启动模式：listen（唤醒词待命监听中）", "INFO")
+
+    hotkey_thread = Win32GlobalHotkeyThread(on_warning=lambda msg: orchestrator.events.log(msg, "WARN"))
+    hotkey_thread.add(
+        config.gui_agent.emergency_stop_hotkey,
+        lambda: orchestrator.gui_agent.pause("已暂停"),
+    )
+    registered_hks = hotkey_thread.start()
+    if registered_hks:
+        orchestrator.events.log(f"全局急停热键已启用：{', '.join(registered_hks)}", "INFO")
 
     window = JarvisHUDWindow(orchestrator)
     if config.ui.start_mode == "orb":
@@ -93,7 +200,11 @@ def run_qt_gui(*, start_mode: str | None = None) -> int:
         window.show()
         window.play_boot_sequence()
 
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        hotkey_thread.stop()
+        orchestrator.stop()
 
 
 def main() -> int:

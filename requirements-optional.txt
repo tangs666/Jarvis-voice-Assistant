@@ -1,0 +1,11 @@
+# Optional heavy OCR & fallback GUI backends (NOT installed by default)
+# Only install if you need PaddleOCR, pytesseract, or pyautogui fallback.
+# These modules are lazy-loaded only when invoked, so startup stays fast.
+#
+# Install (recommended Tsinghua mirror):
+#   pip install -r requirements-optional.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+paddleocr>=2.7
+pytesseract>=0.3.10
+pyautogui>=0.9.54
+opencv-python-headless>=4.9

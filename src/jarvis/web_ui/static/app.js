@@ -592,6 +592,9 @@
     const vpThr = (c.audio && c.audio.voiceprint_threshold != null) ? Number(c.audio.voiceprint_threshold) : 0.52;
     $("s-vp-thr").value = String(vpThr);
     $("s-vp-thr-val").textContent = vpThr.toFixed(2);
+    if ($("s-startup-mode") && c.gui_agent) $("s-startup-mode").value = c.gui_agent.startup_mode || "manual";
+    if ($("s-browser-mode") && c.gui_agent) $("s-browser-mode").value = c.gui_agent.browser_mode || "daily";
+    if ($("s-estop-hotkey") && c.gui_agent) $("s-estop-hotkey").value = c.gui_agent.emergency_stop_hotkey || "Ctrl+Alt+Q";
     $("settings-modal").classList.add("open");
   };
   $("s-barge").oninput = (e) => {
@@ -634,6 +637,11 @@
           barge_in_threshold: Number($("s-barge").value),
           vad_silence_ms: Number($("s-vad-sil").value),
           voiceprint_threshold: Number($("s-vp-thr").value),
+        },
+        gui_agent: {
+          startup_mode: $("s-startup-mode") ? $("s-startup-mode").value : "manual",
+          browser_mode: $("s-browser-mode") ? $("s-browser-mode").value : "daily",
+          emergency_stop_hotkey: $("s-estop-hotkey") ? $("s-estop-hotkey").value : "Ctrl+Alt+Q",
         },
       }),
     });

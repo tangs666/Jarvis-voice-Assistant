@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
@@ -13,8 +14,11 @@ from pydantic import BaseModel, Field
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "default_config.yaml"
+ROOT_CONFIG_PATH = PROJECT_ROOT / "config.yaml"
 USER_CONFIG_PATH = PROJECT_ROOT / "data" / "config.yaml"
 ENV_FILE_PATH = PROJECT_ROOT / ".env"
+
+_PLACEHOLDER_SECRET_RE = re.compile(r"^YOUR_.*_HERE$", re.IGNORECASE)
 
 
 class LLMConfig(BaseModel):
@@ -150,6 +154,43 @@ class MemoryConfig(BaseModel):
         return (base_dir or PROJECT_ROOT) / p
 
 
+class GUIAgentConfig(BaseModel):
+    startup_mode: Literal["manual", "listen", "resident"] = "manual"
+    browser_mode: Literal["daily", "managed"] = "daily"
+    emergency_stop_hotkey: str = "Ctrl+Alt+Q"
+    mouse_takeover_enabled: bool = True
+    mouse_takeover_threshold_px: int = Field(default=24, ge=8, le=200)
+    confirm_before_send: bool = True
+    allow_public_llm_screen_summary: bool = False
+    max_retries_per_step: int = Field(default=2, ge=0, le=5)
+    max_task_queue: int = Field(default=3, ge=1, le=10)
+    slow_progress_seconds: float = Field(default=8.0, ge=2.0, le=30.0)
+    log_dir: str = "data/gui_logs"
+    screenshot_dir: str = "data/gui_screenshots"
+    app_paths: dict[str, str] = Field(default_factory=dict)
+    ocr_backends: list[str] = Field(default_factory=lambda: ["uia", "clipboard", "winrt", "paddleocr"])
+    allowed_apps: list[str] = Field(
+        default_factory=lambda: [
+            "edge",
+            "chrome",
+            "浏览器",
+            "qq",
+            "微信",
+            "钉钉",
+            "飞书",
+            "企业微信",
+            "抖音",
+            "快手",
+            "b站",
+            "哔哩哔哩",
+            "资源管理器",
+            "访达",
+            "记事本",
+            "计算器",
+        ]
+    )
+
+
 class AppConfig(BaseModel):
     persona: str = "candy"
     llm: LLMConfig = Field(default_factory=LLMConfig)
@@ -160,6 +201,7 @@ class AppConfig(BaseModel):
     ui: UIConfig = Field(default_factory=UIConfig)
     sentinel: SentinelConfig = Field(default_factory=SentinelConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
+    gui_agent: GUIAgentConfig = Field(default_factory=GUIAgentConfig)
 
     def masked_dump(self) -> dict[str, Any]:
         """Return config dict with secrets masked for safe logging/UI display."""
@@ -225,6 +267,9 @@ def _apply_env_overrides(data: dict[str, Any], env: dict[str, str]) -> dict[str,
         ("VOSK_MODEL_PATH", "asr", "vosk_model_path"),
         ("JARVIS_PERSONA", None, "persona"),
         ("JARVIS_THEME", "ui", "theme"),
+        ("JARVIS_STARTUP_MODE", "gui_agent", "startup_mode"),
+        ("JARVIS_EMERGENCY_HOTKEY", "gui_agent", "emergency_stop_hotkey"),
+        ("JARVIS_BROWSER_MODE", "gui_agent", "browser_mode"),
     ]
     for env_key, section, field in env_map:
         val = env.get(env_key)
@@ -233,21 +278,43 @@ def _apply_env_overrides(data: dict[str, Any], env: dict[str, str]) -> dict[str,
     return merged
 
 
+def _strip_placeholder_secrets(data: dict[str, Any]) -> dict[str, Any]:
+    """Convert template placeholder values like YOUR_LLM_API_KEY_HERE to empty strings."""
+    cleaned: dict[str, Any] = {}
+    for k, v in data.items():
+        if isinstance(v, dict):
+            cleaned[k] = _strip_placeholder_secrets(v)
+        elif isinstance(v, str) and _PLACEHOLDER_SECRET_RE.match(v.strip()):
+            cleaned[k] = ""
+        else:
+            cleaned[k] = v
+    return cleaned
+
+
 def load_config(
     default_path: Path | None = None,
     user_path: Path | None = None,
     env_path: Path | None = None,
     environ: dict[str, str] | None = None,
+    *,
+    root_path: Path | None = None,
 ) -> AppConfig:
-    """Load configuration: default YAML -> user YAML -> .env -> process env."""
+    """Load configuration: default YAML -> root config.yaml -> user YAML -> .env -> process env."""
     d_path = default_path or DEFAULT_CONFIG_PATH
     u_path = user_path or USER_CONFIG_PATH
     e_path = env_path or ENV_FILE_PATH
 
     merged = _load_yaml_file(d_path)
+    effective_root = root_path if root_path is not None else (ROOT_CONFIG_PATH if (default_path is None and user_path is None) else None)
+    if effective_root is not None:
+        root_data = _load_yaml_file(effective_root)
+        if root_data:
+            merged = _deep_merge(merged, root_data)
     user_data = _load_yaml_file(u_path)
     if user_data:
         merged = _deep_merge(merged, user_data)
+
+    merged = _strip_placeholder_secrets(merged)
 
     env_values: dict[str, str] = {}
     if e_path.is_file():

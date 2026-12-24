@@ -21,6 +21,8 @@ from jarvis.config import AppConfig, save_user_config
 from jarvis.core.cancellation import CancelledError, TurnContext
 from jarvis.core.events import EventBus, EventType
 from jarvis.core.state import JarvisState, StateMachine
+from jarvis.gui_agent.planner import is_gui_agent_intent
+from jarvis.gui_agent.task_manager import GUITaskManager
 from jarvis.llm.base import LLMProvider, ToolCallRequest
 from jarvis.llm.factory import create_llm_provider
 from jarvis.memory.personas import detect_role_command, get_persona, list_personas
@@ -239,6 +241,19 @@ class JarvisOrchestrator:
             voiceprint=self.voiceprint,
             on_voiceprint_event=self._on_voiceprint_update,
             language=config.asr.language or "zh",
+            wake_word_required=(config.gui_agent.startup_mode == "listen"),
+            on_wake=lambda: self.sfx.play("wake_ping"),
+            is_task_active_fn=lambda: self.gui_agent.is_task_active,
+        )
+        self.gui_agent = GUITaskManager(
+            config,
+            events=self.events,
+            state_machine=self.state_machine,
+            llm=self.llm,
+            desktop=self.desktop,
+            launcher=self.launcher,
+            browser_cdp=self.browser_cdp,
+            speak_fn=self._speak_async_fire_and_forget,
         )
 
         self._pending_images_b64: list[str] = []
@@ -440,6 +455,8 @@ class JarvisOrchestrator:
             self.tts = create_tts_engine(new_config.tts)
         self.tts_muted = bool(new_config.tts.muted)
         self.recorder.update_config(new_config.audio)
+        self.recorder.wake_word_required = new_config.gui_agent.startup_mode == "listen"
+        self.gui_agent.update_config(new_config, llm=self.llm)
         self.sfx.enabled = self._enable_audio_hw and new_config.sentinel.sfx_enabled
         self.events.emit(EventType.KEENABLE_USAGE, self.keenable.stats)
         self.events.emit(EventType.THEME_CHANGED, {"theme": new_config.ui.theme})
@@ -577,7 +594,15 @@ class JarvisOrchestrator:
             "listening": self.recorder.is_listening,
         }
 
+    def _speak_async_fire_and_forget(self, text: str) -> None:
+        if self.tts_muted or not self._enable_audio_hw or not text:
+            return
+        if self._loop and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._speak_one_shot(text), self._loop)
+
     def interrupt(self, reason: str = "user") -> None:
+        if self.gui_agent.is_running:
+            self.gui_agent.pause(reason="已暂停" if "stop" in reason or "hotkey" in reason else reason)
         with self._turn_lock:
             active = self._active_turn
             self._active_turn = None
@@ -598,6 +623,19 @@ class JarvisOrchestrator:
         if self._loop is None or not self._loop.is_running():
             self.start()
         assert self._loop is not None
+
+        # If a GUI task is actively executing, route mid-flight input to GUITaskManager
+        # WITHOUT killing the running turn (supports interrupt/redirect, merge, and max-3 queueing!).
+        if self.gui_agent.is_running and not cleaned.startswith("/"):
+            self._turn_seq += 1
+            turn_id = self._turn_seq
+            self.events.emit(EventType.USER_MESSAGE, {"text": cleaned}, turn_id=turn_id)
+            self.memory.add_message(self.session.id, "user", cleaned)
+            asyncio.run_coroutine_threadsafe(
+                self.gui_agent.handle_user_input(cleaned),
+                self._loop,
+            )
+            return turn_id
 
         with self._turn_lock:
             prev = self._active_turn
@@ -642,6 +680,27 @@ class JarvisOrchestrator:
             if user_text.startswith("/"):
                 reply, sources = await self._handle_slash_command(user_text, turn, speak_reply=speak_reply)
                 return self._finalize_turn(turn, reply, sources)
+
+            # Route replay queries, active GUI confirmations, paused tasks, and ALL desktop/browser/chat control intents to GUITaskManager
+            is_real_desktop = isinstance(self.desktop, DesktopController)
+            is_legacy_mock_llm = self.llm.provider_name in ("never", "halluc")
+            if (
+                self.gui_agent.is_replay_query(user_text)
+                or self.gui_agent.has_pending_confirm
+                or bool(self.gui_agent._paused_steps)
+                or (
+                    is_real_desktop
+                    and self._pending_chat is None
+                    and not is_legacy_mock_llm
+                    and (
+                        self.gui_agent.planner.parse_fast_plan(user_text) is not None
+                        or is_direct_control_intent(user_text)
+                    )
+                )
+            ):
+                reply = await self.gui_agent.handle_user_input(user_text, token=token)
+                self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": reply}, turn_id=turn_id)
+                return self._finalize_turn(turn, reply, [])
 
             role_desc = detect_role_command(user_text)
             if role_desc is not None:

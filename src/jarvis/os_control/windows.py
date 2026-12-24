@@ -24,23 +24,170 @@ _VK_MAP = {
     "media_play_pause": 0xB3,
 }
 
-# Only real Windows PATH executables or URI schemes belong here.
-_BUILTIN_APPS: dict[str, str] = {
-    "计算器": "calc.exe",
-    "calculator": "calc.exe",
-    "记事本": "notepad.exe",
-    "notepad": "notepad.exe",
-    "资源管理器": "explorer.exe",
-    "文件管理器": "explorer.exe",
-    "explorer": "explorer.exe",
-    "终端": "wt.exe",
-    "terminal": "wt.exe",
-    "cmd": "cmd.exe",
-    "powershell": "powershell.exe",
-    "画图": "mspaint.exe",
-    "任务管理器": "taskmgr.exe",
-    "设置": "ms-settings:",
-    "settings": "ms-settings:",
+# Only real executable names belong here — NO URI schemes like ms-settings: and NO bare shell aliases!
+_BUILTIN_APPS: dict[str, str] = {}
+
+_URI_PREFIXES = ("ms-", "about:", "shell:", "http://", "https://", "file://", "ftp://")
+
+_APP_EXE_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "edge": ("msedge.exe",),
+    "msedge": ("msedge.exe",),
+    "microsoft edge": ("msedge.exe",),
+    "浏览器": ("msedge.exe", "chrome.exe", "firefox.exe"),
+    "chrome": ("chrome.exe",),
+    "google chrome": ("chrome.exe",),
+    "谷歌浏览器": ("chrome.exe",),
+    "firefox": ("firefox.exe",),
+    "火狐": ("firefox.exe",),
+    "微信": ("Weixin.exe", "WeChat.exe"),
+    "wechat": ("Weixin.exe", "WeChat.exe"),
+    "weixin": ("Weixin.exe", "WeChat.exe"),
+    "qq": ("QQ.exe",),
+    "qqnt": ("QQ.exe",),
+    "钉钉": ("DingTalkLauncher.exe", "DingTalk.exe"),
+    "dingtalk": ("DingTalkLauncher.exe", "DingTalk.exe"),
+    "飞书": ("Feishu.exe", "Lark.exe"),
+    "feishu": ("Feishu.exe", "Lark.exe"),
+    "lark": ("Feishu.exe", "Lark.exe"),
+    "企业微信": ("WXWork.exe",),
+    "wxwork": ("WXWork.exe",),
+    "wecom": ("WXWork.exe",),
+    "抖音": ("douyin.exe",),
+    "douyin": ("douyin.exe",),
+    "快手": ("kuaishou.exe",),
+    "kuaishou": ("kuaishou.exe",),
+    "记事本": ("notepad.exe",),
+    "notepad": ("notepad.exe",),
+    "计算器": ("calc.exe",),
+    "calculator": ("calc.exe",),
+    "calc": ("calc.exe",),
+    "资源管理器": ("explorer.exe",),
+    "文件管理器": ("explorer.exe",),
+    "explorer": ("explorer.exe",),
+    "画图": ("mspaint.exe",),
+    "mspaint": ("mspaint.exe",),
+    "任务管理器": ("taskmgr.exe",),
+    "taskmgr": ("taskmgr.exe",),
+    "终端": ("wt.exe", "powershell.exe"),
+    "terminal": ("wt.exe", "powershell.exe"),
+    "wt": ("wt.exe",),
+    "cmd": ("cmd.exe",),
+    "powershell": ("powershell.exe",),
+    "vscode": ("Code.exe",),
+    "vs code": ("Code.exe",),
+    "代码编辑器": ("Code.exe",),
+    "code": ("Code.exe",),
+    "wps": ("wps.exe", "ksolaunch.exe"),
+    "酷狗": ("KuGou.exe",),
+    "酷狗音乐": ("KuGou.exe",),
+    "kugou": ("KuGou.exe",),
+    "网易云": ("cloudmusic.exe",),
+    "网易云音乐": ("cloudmusic.exe",),
+    "cloudmusic": ("cloudmusic.exe",),
+    "剪映": ("JianyingPro.exe",),
+    "jianyingpro": ("JianyingPro.exe",),
+    "vlc": ("vlc.exe",),
+}
+
+_COMMON_INSTALL_WHITELIST: dict[str, tuple[str, ...]] = {
+    "msedge.exe": (
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe",
+    ),
+    "chrome.exe": (
+        r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ),
+    "firefox.exe": (
+        r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe",
+    ),
+    "weixin.exe": (
+        r"D:\Program Files\Tencent\Weixin\Weixin.exe",
+        r"C:\Program Files\Tencent\Weixin\Weixin.exe",
+        r"C:\Program Files (x86)\Tencent\Weixin\Weixin.exe",
+        r"D:\Tencent\Weixin\Weixin.exe",
+    ),
+    "wechat.exe": (
+        r"C:\Program Files\Tencent\WeChat\WeChat.exe",
+        r"C:\Program Files (x86)\Tencent\WeChat\WeChat.exe",
+        r"D:\Program Files\Tencent\WeChat\WeChat.exe",
+        r"D:\Tencent\WeChat\WeChat.exe",
+        r"D:\WeChat\WeChat.exe",
+    ),
+    "qq.exe": (
+        r"D:\qq\QQ.exe",
+        r"D:\qq\Bin\QQ.exe",
+        r"C:\Program Files\Tencent\QQNT\QQ.exe",
+        r"C:\Program Files (x86)\Tencent\QQ\Bin\QQ.exe",
+        r"D:\Program Files\Tencent\QQNT\QQ.exe",
+    ),
+    "douyin.exe": (
+        r"D:\soft\douyin\douyin.exe",
+        r"%LOCALAPPDATA%\Programs\douyin\douyin.exe",
+        r"C:\Program Files\ByteDance\douyin\douyin.exe",
+        r"D:\Program Files\ByteDance\douyin\douyin.exe",
+    ),
+    "dingtalklauncher.exe": (
+        r"C:\Program Files (x86)\DingDing\DingtalkLauncher.exe",
+        r"C:\Program Files\DingDing\DingtalkLauncher.exe",
+        r"D:\Program Files (x86)\DingDing\DingtalkLauncher.exe",
+    ),
+    "dingtalk.exe": (
+        r"C:\Program Files (x86)\DingDing\main\current\DingTalk.exe",
+        r"C:\Program Files\DingDing\main\current\DingTalk.exe",
+    ),
+    "feishu.exe": (
+        r"%LOCALAPPDATA%\Feishu\Feishu.exe",
+        r"C:\Program Files\Feishu\Feishu.exe",
+        r"D:\Program Files\Feishu\Feishu.exe",
+    ),
+    "lark.exe": (
+        r"%LOCALAPPDATA%\Lark\Lark.exe",
+        r"C:\Program Files\Lark\Lark.exe",
+    ),
+    "wxwork.exe": (
+        r"C:\Program Files (x86)\WXWork\WXWork.exe",
+        r"C:\Program Files\WXWork\WXWork.exe",
+        r"D:\Program Files (x86)\WXWork\WXWork.exe",
+    ),
+    "kuaishou.exe": (
+        r"%LOCALAPPDATA%\Programs\kuaishou\kuaishou.exe",
+        r"C:\Program Files\kuaishou\kuaishou.exe",
+        r"D:\soft\kuaishou\kuaishou.exe",
+    ),
+    "notepad.exe": (
+        r"C:\Windows\System32\notepad.exe",
+        r"C:\Windows\notepad.exe",
+    ),
+    "calc.exe": (
+        r"C:\Windows\System32\calc.exe",
+        r"C:\Windows\SysWOW64\calc.exe",
+    ),
+    "explorer.exe": (r"C:\Windows\explorer.exe",),
+    "mspaint.exe": (r"C:\Windows\System32\mspaint.exe",),
+    "taskmgr.exe": (r"C:\Windows\System32\taskmgr.exe",),
+    "cmd.exe": (r"C:\Windows\System32\cmd.exe",),
+    "powershell.exe": (r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",),
+    "code.exe": (
+        r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
+        r"C:\Program Files\Microsoft VS Code\Code.exe",
+    ),
+    "kugou.exe": (
+        r"D:\KuGou\KGMusic\KuGou.exe",
+        r"C:\Program Files (x86)\KuGou\KGMusic\KuGou.exe",
+    ),
+    "cloudmusic.exe": (
+        r"C:\Program Files (x86)\NetEase\CloudMusic\cloudmusic.exe",
+        r"C:\Program Files\NetEase\CloudMusic\cloudmusic.exe",
+        r"D:\CloudMusic\cloudmusic.exe",
+    ),
+    "vlc.exe": (
+        r"D:\VLC\vlc.exe",
+        r"C:\Program Files\VideoLAN\VLC\vlc.exe",
+    ),
 }
 
 _APP_SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
@@ -48,6 +195,12 @@ _APP_SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
     "wechat": ("微信", "weixin", "wechat"),
     "weixin": ("微信", "weixin", "wechat"),
     "qq": ("qq",),
+    "钉钉": ("钉钉", "dingtalk"),
+    "dingtalk": ("钉钉", "dingtalk"),
+    "飞书": ("飞书", "feishu", "lark"),
+    "feishu": ("飞书", "feishu", "lark"),
+    "企业微信": ("企业微信", "wxwork", "wecom"),
+    "wxwork": ("企业微信", "wxwork", "wecom"),
     "酷狗": ("酷狗音乐", "kugou"),
     "酷狗音乐": ("酷狗音乐", "kugou"),
     "kugou": ("酷狗音乐", "kugou"),
@@ -57,6 +210,8 @@ _APP_SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
     "波点音乐": ("波点音乐",),
     "抖音": ("抖音", "douyin"),
     "douyin": ("抖音", "douyin"),
+    "快手": ("快手", "kuaishou"),
+    "kuaishou": ("快手", "kuaishou"),
     "学习通": ("学习通",),
     "chrome": ("google chrome", "chrome"),
     "谷歌浏览器": ("google chrome", "chrome"),
@@ -370,85 +525,274 @@ def set_clipboard_text(text: str) -> bool:
     return False
 
 
-class AppLauncher:
-    """Indexes Windows Start Menu shortcuts, Desktop shortcuts, and built-in executables."""
+def _is_uri_or_protocol(raw: str) -> bool:
+    low = (raw or "").strip().lower()
+    return ("://" in low) or low.startswith(_URI_PREFIXES)
 
-    def __init__(self) -> None:
-        self._index: dict[str, str] = dict(_BUILTIN_APPS)
+
+def _is_valid_exe_file(p: Path) -> bool:
+    """Return True only for real, non-zero, non-uninstaller, non-Store-stub absolute .exe files."""
+    try:
+        if not p.is_absolute() or p.suffix.lower() != ".exe" or not p.is_file():
+            return False
+        stem_low = p.stem.lower()
+        if "uninstall" in stem_low or "卸载" in stem_low:
+            return False
+        full_low = str(p).lower()
+        # Reject 0-byte / Store execution alias stubs under %LOCALAPPDATA%\Microsoft\WindowsApps
+        if "\\appdata\\local\\microsoft\\windowsapps\\" in full_low:
+            return False
+        return p.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _lookup_registry_app_paths(exe_name: str) -> Path | None:
+    """Step 1 of strict exe resolution: query Windows Registry App Paths."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+    hives = (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)
+    subkeys = (
+        rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}",
+        rf"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}",
+    )
+    for hive in hives:
+        for sub in subkeys:
+            try:
+                with winreg.OpenKey(hive, sub) as key:
+                    val, _ = winreg.QueryValueEx(key, "")
+                    if not val:
+                        continue
+                    cleaned = os.path.expandvars(str(val).strip().strip('"').strip("'"))
+                    cand = Path(cleaned)
+                    if _is_valid_exe_file(cand):
+                        return cand.resolve()
+            except OSError:
+                continue
+    return None
+
+
+def _lookup_where_or_which(exe_name: str) -> Path | None:
+    """Step 2 of strict exe resolution: shutil.which / where.exe."""
+    hit = shutil.which(exe_name)
+    if hit:
+        cand = Path(os.path.expandvars(hit.strip().strip('"')))
+        if _is_valid_exe_file(cand):
+            return cand.resolve()
+    if sys.platform == "win32":
+        where_exe = Path(r"C:\Windows\System32\where.exe")
+        if where_exe.is_file():
+            try:
+                proc = subprocess.run(
+                    [str(where_exe), exe_name],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="ignore",
+                    timeout=2.0,
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout:
+                    for line in proc.stdout.splitlines():
+                        cleaned = line.strip().strip('"')
+                        if not cleaned:
+                            continue
+                        cand = Path(cleaned)
+                        if _is_valid_exe_file(cand):
+                            return cand.resolve()
+            except Exception:
+                pass
+    return None
+
+
+def _lookup_common_whitelist(exe_name: str) -> Path | None:
+    """Step 3 of strict exe resolution: common installation paths whitelist."""
+    for tmpl in _COMMON_INSTALL_WHITELIST.get(exe_name.lower(), ()):
+        cand = Path(os.path.expandvars(tmpl))
+        if _is_valid_exe_file(cand):
+            return cand.resolve()
+    return None
+
+
+def _enumerate_registry_app_paths() -> dict[str, str]:
+    """Enumerate all valid real .exe entries registered under Windows App Paths."""
+    found: dict[str, str] = {}
+    if sys.platform != "win32":
+        return found
+    try:
+        import winreg
+    except ImportError:
+        return found
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for sub in (
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths",
+        ):
+            try:
+                with winreg.OpenKey(hive, sub) as root_key:
+                    idx = 0
+                    while True:
+                        try:
+                            name = winreg.EnumKey(root_key, idx)
+                            idx += 1
+                            if not name.lower().endswith(".exe"):
+                                continue
+                            with winreg.OpenKey(root_key, name) as app_key:
+                                val, _ = winreg.QueryValueEx(app_key, "")
+                                if not val:
+                                    continue
+                                cand = Path(os.path.expandvars(str(val).strip().strip('"').strip("'")))
+                                if _is_valid_exe_file(cand):
+                                    stem = name.lower().removesuffix(".exe")
+                                    found.setdefault(stem, str(cand.resolve()))
+                        except OSError:
+                            break
+            except OSError:
+                continue
+    return found
+
+
+def resolve_app_executable(query: str, custom_paths: dict[str, str] | None = None) -> Path | None:
+    """Resolve an app name to a real absolute .exe path.
+
+    Strict resolution order:
+      0. User-configured `custom_paths` or direct absolute .exe path
+      1. Windows Registry `App Paths`
+      2. `where` / `shutil.which`
+      3. Common installation paths whitelist
+    Never returns URI protocols (ms-settings:, about:, shell:), bare aliases, or Store stubs.
+    """
+    raw = (query or "").strip().strip('"').strip("'")
+    if not raw or _is_uri_or_protocol(raw):
+        return None
+    q = _APP_FILLER_RE.sub("", raw).strip().strip('"').strip("'").lower()
+    if not q or _is_uri_or_protocol(q):
+        return None
+
+    # 0a. User-supplied explicit path override
+    if custom_paths:
+        for k, v in custom_paths.items():
+            if k.strip().lower() in (raw.lower(), q) and v:
+                cand = Path(os.path.expandvars(str(v).strip().strip('"')))
+                if _is_valid_exe_file(cand):
+                    return cand.resolve()
+
+    # 0b. Direct absolute .exe path
+    direct = Path(raw)
+    if direct.is_absolute() and _is_valid_exe_file(direct):
+        return direct.resolve()
+
+    # Build strict candidate .exe filenames
+    if q in _APP_EXE_CANDIDATES:
+        exe_names = _APP_EXE_CANDIDATES[q]
+    elif q in _APP_SEARCH_ALIASES:
+        # Known alias without explicit exe candidate list -> never fuzzy match wrong app
+        return None
+    elif ":" in q or "\\" in q or "/" in q:
+        return None
+    else:
+        exe_names = (q if q.endswith(".exe") else f"{q}.exe",)
+
+    # 1. Registry App Paths
+    for exe_name in exe_names:
+        hit = _lookup_registry_app_paths(exe_name)
+        if hit is not None:
+            return hit
+
+    # 2. where / shutil.which
+    for exe_name in exe_names:
+        hit = _lookup_where_or_which(exe_name)
+        if hit is not None:
+            return hit
+
+    # 3. Common installation paths whitelist
+    for exe_name in exe_names:
+        hit = _lookup_common_whitelist(exe_name)
+        if hit is not None:
+            return hit
+
+    return None
+
+
+class AppLauncher:
+    """Strictly resolves apps to real absolute .exe paths and launches via subprocess (NO os.startfile / NO URI guessing)."""
+
+    def __init__(self, custom_paths: dict[str, str] | None = None) -> None:
+        self._custom_paths: dict[str, str] = dict(custom_paths or {})
+        self._index: dict[str, str] = {}
+        self._indexed = False
+
+    def set_custom_paths(self, custom_paths: dict[str, str] | None) -> None:
+        self._custom_paths = dict(custom_paths or {})
         self._indexed = False
 
     def refresh_index(self) -> int:
-        self._index = dict(_BUILTIN_APPS)
-        if sys.platform == "win32":
-            # 1. Scan Start Menu and Desktop for real .lnk and .url shortcuts (skip uninstallers!)
-            roots = [
-                Path(os.environ.get("ProgramData", r"C:\ProgramData")) / r"Microsoft\Windows\Start Menu\Programs",
-                Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs",
-                Path.home() / "Desktop",
-            ]
-            for root in roots:
-                try:
-                    if not root.is_dir():
-                        continue
-                    for ext in ("*.lnk", "*.url"):
-                        for sc in root.rglob(ext):
-                            stem = sc.stem.strip()
-                            low = stem.lower()
-                            if not low or "卸载" in low or "uninstall" in low:
-                                continue
-                            if low not in self._index:
-                                self._index[low] = str(sc)
-                except Exception:
-                    continue
-            # 2. Fill common direct executable paths when not already indexed
-            for alias, candidates in _COMMON_EXE_CANDIDATES.items():
-                if alias in self._index:
-                    continue
-                for cand in candidates:
-                    if Path(cand).is_file():
-                        self._index[alias] = cand
-                        break
+        self._index = {}
+        # 1. Enumerate verified Registry App Paths entries
+        for stem, exe_str in _enumerate_registry_app_paths().items():
+            if "uninstall" not in stem and "卸载" not in stem:
+                self._index.setdefault(stem, exe_str)
+        # 2. Resolve every canonical app alias strictly via Registry -> where/which -> whitelist
+        for alias in _APP_EXE_CANDIDATES:
+            exe = resolve_app_executable(alias, self._custom_paths)
+            if exe is not None:
+                self._index[alias.lower()] = str(exe)
+        # 3. Apply explicit user custom paths
+        for k, v in self._custom_paths.items():
+            if not k or not v:
+                continue
+            cand = Path(os.path.expandvars(str(v).strip().strip('"')))
+            if _is_valid_exe_file(cand):
+                self._index[k.strip().lower()] = str(cand.resolve())
         self._indexed = True
         return len(self._index)
 
     def find(self, query: str) -> tuple[str, str] | None:
         if not self._indexed:
             self.refresh_index()
-        q = _APP_FILLER_RE.sub("", (query or "").strip()).strip().lower()
-        if not q:
+        raw = (query or "").strip()
+        if not raw or _is_uri_or_protocol(raw):
             return None
-        # Direct exact match
+        q = _APP_FILLER_RE.sub("", raw).strip().lower()
+        if not q or _is_uri_or_protocol(q):
+            return None
+
+        # Primary strict resolution: Registry App Paths -> where/which -> whitelist
+        resolved = resolve_app_executable(raw, self._custom_paths)
+        if resolved is not None:
+            return q, str(resolved)
+
+        # Strict known-alias gate: never fuzzy-match an uninstalled known app (e.g. 企业微信 -> 微信)
+        if q in _APP_EXE_CANDIDATES or q in _APP_SEARCH_ALIASES:
+            return None
+
+        # Exact/substring match within verified .exe-only index
         if q in self._index:
             return q, self._index[q]
-        # Canonical alias stems
-        for stem in _APP_SEARCH_ALIASES.get(q, ()):
-            if stem in self._index:
-                return stem, self._index[stem]
-        # Substring match preferring shortest stem
         sub_hits = [(k, v) for k, v in self._index.items() if q in k]
         if sub_hits:
             sub_hits.sort(key=lambda kv: len(kv[0]))
             return sub_hits[0]
-        matches = difflib.get_close_matches(q, list(self._index.keys()), n=1, cutoff=0.6)
-        if matches:
-            return matches[0], self._index[matches[0]]
         return None
 
-    def launch(self, query: str) -> tuple[bool, str]:
+    def launch(self, query: str, args: list[str] | None = None) -> tuple[bool, str]:
+        clean = _APP_FILLER_RE.sub("", (query or "").strip()).strip() or (query or "").strip()
+        if not clean or _is_uri_or_protocol(clean):
+            return False, f"没找到{clean or '该应用'}，请告诉我安装路径"
         hit = self.find(query)
         if hit is None:
-            return False, f"未在开始菜单、桌面或内置索引中找到应用「{query}」。"
-        name, target = hit
+            return False, f"没找到{clean}，请告诉我安装路径"
+        _name, target = hit
+        exe_path = Path(target)
+        if not _is_valid_exe_file(exe_path):
+            return False, f"没找到{clean}，请告诉我安装路径"
         try:
-            is_uri = target.startswith(("ms-", "http://", "https://"))
-            is_file = Path(target).is_file()
-            in_path = shutil.which(target) is not None
-            if not (is_uri or is_file or in_path):
-                return False, f"找到索引「{name}」但目标不存在：{target}"
-            if sys.platform == "win32" and (is_uri or target.lower().endswith((".lnk", ".url")) or is_file):
-                os.startfile(target)  # type: ignore[attr-defined]
-            else:
-                subprocess.Popen(target, shell=False)
-            return True, f"已启动应用：{name}"
+            cmd = [str(exe_path.resolve()), *(args or [])]
+            subprocess.Popen(cmd, shell=False)
+            return True, f"已启动应用：{clean}（{exe_path.resolve()}）"
         except Exception as exc:
-            return False, f"启动「{name}」失败: {exc}"
+            return False, f"启动「{clean}」失败: {exc}"

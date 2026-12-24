@@ -98,6 +98,33 @@ def capture_screen(
     from PIL import ImageGrab
 
     win = get_active_window_context()
+    # Hard sensitive-window gate: NEVER screenshot password/payment/banking pages via /vision either!
+    try:
+        import ctypes as _ctypes
+        from jarvis.gui_agent.safety import is_forbidden_sensitive_window
+        from jarvis.gui_agent.sensing.screen_sensor import (
+            check_focused_is_password,
+            enable_dpi_awareness,
+            inspect_window_sensitive_hints,
+        )
+
+        enable_dpi_awareness()
+        fg_hwnd = int(_ctypes.windll.user32.GetForegroundWindow()) if sys.platform == "win32" else 0
+        focused_pw = check_focused_is_password()
+        child_pw, url_hint = inspect_window_sensitive_hints(fg_hwnd) if (fg_hwnd and not focused_pw) else (False, "")
+        blocked, reason = is_forbidden_sensitive_window(
+            win.title,
+            win.process_name,
+            focused_is_password=(focused_pw or child_pw),
+            url=url_hint,
+        )
+        if blocked:
+            raise PermissionError(f"这个页面我不碰（{reason}）")
+    except PermissionError:
+        raise
+    except Exception:
+        pass
+
     bbox = win.rect if (mode == "active_window" and win.rect) else None
     img = ImageGrab.grab(bbox=bbox, all_screens=False)
 

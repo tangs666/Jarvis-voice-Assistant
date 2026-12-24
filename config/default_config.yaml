@@ -112,3 +112,40 @@ memory:
   db_path: data/jarvis.db
   max_history_per_session: 200
   recall_fact_limit: 6
+
+gui_agent:
+  startup_mode: manual
+  browser_mode: daily
+  emergency_stop_hotkey: Ctrl+Alt+Q
+  mouse_takeover_enabled: true
+  mouse_takeover_threshold_px: 24
+  confirm_before_send: true
+  allow_public_llm_screen_summary: false
+  max_retries_per_step: 2
+  max_task_queue: 3
+  slow_progress_seconds: 8.0
+  log_dir: data/gui_logs
+  screenshot_dir: data/gui_screenshots
+  app_paths: {}
+  ocr_backends:
+    - uia
+    - clipboard
+    - winrt
+    - paddleocr
+  allowed_apps:
+    - edge
+    - chrome
+    - 浏览器
+    - qq
+    - 微信
+    - 钉钉
+    - 飞书
+    - 企业微信
+    - 抖音
+    - 快手
+    - b站
+    - 哔哩哔哩
+    - 资源管理器
+    - 访达
+    - 记事本
+    - 计算器

@@ -36,6 +36,9 @@ SITE_ALIASES: dict[str, tuple[str, str]] = {
     "jd": ("https://www.jd.com/", "https://search.jd.com/Search?keyword={q}"),
     "小红书": ("https://www.xiaohongshu.com/", "https://www.xiaohongshu.com/search_result?keyword={q}"),
     "抖音": ("https://www.douyin.com/", "https://www.douyin.com/search/{q}"),
+    "douyin": ("https://www.douyin.com/", "https://www.douyin.com/search/{q}"),
+    "快手": ("https://www.kuaishou.com/", "https://www.kuaishou.com/search/video?searchKey={q}"),
+    "kuaishou": ("https://www.kuaishou.com/", "https://www.kuaishou.com/search/video?searchKey={q}"),
     "微博": ("https://weibo.com/", "https://s.weibo.com/weibo?q={q}"),
     "豆瓣": ("https://www.douban.com/", "https://www.douban.com/search?q={q}"),
     "youtube": ("https://www.youtube.com/", "https://www.youtube.com/results?search_query={q}"),
@@ -106,17 +109,12 @@ def is_sensitive_input_field(field_desc: str) -> bool:
 
 
 def _find_edge_exe() -> str | None:
-    candidates = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        shutil.which("msedge"),
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        shutil.which("chrome"),
-    ]
-    for c in candidates:
-        if c and Path(c).is_file():
-            return str(c)
+    from jarvis.os_control.windows import resolve_app_executable
+
+    for name in ("edge", "chrome", "firefox"):
+        hit = resolve_app_executable(name)
+        if hit is not None:
+            return str(hit)
     return None
 
 
@@ -704,3 +702,66 @@ class EdgeCDPController:
             if resp.status == 200:
                 return {"ok": True, "closed": target.get("title") or target.get("url") or "tab"}
             return {"ok": False, "error": f"关闭标签页失败 ({resp.status})。"}
+
+    async def new_tab(self, url: str = "about:blank", *, token: CancellationToken | None = None) -> dict[str, Any]:
+        ok, msg = await self.ensure_browser(token=token)
+        if not ok:
+            return {"ok": False, "error": msg}
+        sess = await self._get_session()
+        target_url = resolve_browser_target(url) if url and url != "about:blank" else "about:blank"
+        async with sess.put(f"{self.base_url}/json/new?{quote_plus(target_url)}", timeout=aiohttp.ClientTimeout(total=5.0)) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return {"ok": True, "tab_id": data.get("id"), "url": data.get("url") or target_url}
+            return {"ok": False, "error": f"新建标签页失败 ({resp.status})。"}
+
+    async def switch_tab(self, index: int = 0, *, token: CancellationToken | None = None) -> dict[str, Any]:
+        if not await self._probe_cdp():
+            return {"ok": False, "error": "当前未连接托管 Edge 实例。"}
+        targets = [t for t in await self._list_targets() if t.get("type") == "page"]
+        if not targets:
+            return {"ok": False, "error": "没有可切换的标签页。"}
+        idx = int(index) % len(targets)
+        target = targets[idx]
+        sess = await self._get_session()
+        async with sess.get(f"{self.base_url}/json/activate/{target['id']}", timeout=aiohttp.ClientTimeout(total=3.0)) as resp:
+            if resp.status == 200:
+                return {"ok": True, "title": target.get("title", ""), "url": target.get("url", ""), "index": idx}
+            return {"ok": False, "error": f"切换标签页失败 ({resp.status})。"}
+
+    async def refresh(self, *, token: CancellationToken | None = None) -> dict[str, Any]:
+        page, err = await self._require_target(token=token)
+        if page is None:
+            return {"ok": False, "error": err}
+        ws_url = str(page["webSocketDebuggerUrl"])
+        await self._cdp_command(ws_url, "Page.reload", {})
+        await self._wait_for_ready(ws_url, max_wait=6.0, token=token)
+        return await self.inspect_page(token=token)
+
+    async def extract_top_titles(self, count: int = 3, *, token: CancellationToken | None = None) -> dict[str, Any]:
+        page, err = await self._require_target(token=token)
+        if page is None:
+            return {"ok": False, "error": err, "titles": []}
+        ws_url = str(page["webSocketDebuggerUrl"])
+        js = f"""
+        (() => {{
+          const limit = {max(1, min(int(count), 10))};
+          const sels = ['h3.bili-video-card__info--tit', 'h3 a', '.video-list h3', '.result h3', 'a[title]', 'h2 a', 'h3'];
+          const seen = new Set();
+          const out = [];
+          for (const sel of sels) {{
+            for (const el of document.querySelectorAll(sel)) {{
+              const t = (el.innerText || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
+              if (!t || t.length < 4 || t.length > 80) continue;
+              if (seen.has(t)) continue;
+              seen.add(t);
+              out.push(t);
+              if (out.length >= limit) return out;
+            }}
+          }}
+          return out;
+        }})()
+        """
+        titles = await self._cdp_eval(ws_url, js, await_promise=False)
+        items = [str(t).strip() for t in (titles or []) if str(t).strip()]
+        return {"ok": bool(items), "titles": items[:count], "url": str(page.get("url", "")), "title": str(page.get("title", ""))}

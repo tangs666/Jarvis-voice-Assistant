@@ -1,0 +1,86 @@
+# Jarvis-voice-Assistant (糖果 / Candy) 用户配置模板
+# 复制或按需修改；真实密钥请写入 .env 或 data/config.yaml，切勿提交到 Git 仓库。
+# 如果配置了云端 LLM，对话上下文与任务屏幕摘要（非原始敏感截图）会发送至对应 API。
+
+persona: candy
+
+# 三种启动模式（默认 manual，绝不做开机自启、默认不后台常驻）：
+# - manual:   启动后待命，按热键或手动开启麦克风才接任务；关窗即退出
+# - listen:   持续监听唤醒词，说出唤醒词后进入任务，结束自动回待命
+# - resident: 常驻后台并最小化到系统托盘，全局热键随时唤起（默认关闭）
+gui_agent:
+  startup_mode: manual
+  # 浏览器模式：daily（默认，直接复用你已登录的 Edge/Chrome）/ managed（按需拉起托管 CDP）
+  browser_mode: daily
+  # 急停热键（随时中止自动操作）
+  emergency_stop_hotkey: Ctrl+Alt+Q
+  # 鼠标移动接管检测
+  mouse_takeover_enabled: true
+  mouse_takeover_threshold_px: 24
+  # 发送消息前是否二次确认（硬性安全默认开启）
+  confirm_before_send: true
+  # 默认禁止将屏幕摘要发送至免密钥公共 LLM（如 pollinations）
+  allow_public_llm_screen_summary: false
+  max_retries_per_step: 2
+  max_task_queue: 3
+  slow_progress_seconds: 8.0
+  # 日志与截图仅存本地，绝不上传
+  log_dir: data/gui_logs
+  screenshot_dir: data/gui_screenshots
+  # 自定义软件绝对路径映射（当提示“没找到 XX，请告诉我安装路径”时填入，例如 微信: "D:\\Program Files\\Tencent\\Weixin\\Weixin.exe"）
+  app_paths: {}
+  # 感知/OCR 降级顺序（可选后端 paddleocr 仅在安装后启用）
+  ocr_backends:
+    - uia
+    - clipboard
+    - winrt
+    - paddleocr
+  # 允许操作的软件白名单（名单外软件操作前必须先询问确认）
+  allowed_apps:
+    - edge
+    - chrome
+    - 浏览器
+    - qq
+    - 微信
+    - 钉钉
+    - 飞书
+    - 企业微信
+    - 抖音
+    - 快手
+    - b站
+    - 哔哩哔哩
+    - 资源管理器
+    - 访达
+    - 记事本
+    - 计算器
+
+ui:
+  start_mode: hud
+  theme: stark_gold
+  # 全局唤起热键
+  global_hotkey: Ctrl+Shift+J
+
+audio:
+  continuous_listening: false
+  wake_words:
+    - 贾维斯
+    - 糖果
+    - jarvis
+    - candy
+
+llm:
+  # 可选：auto / ollama / openai_compatible / pollinations
+  provider: auto
+  ollama_base_url: http://localhost:11434
+  base_url: ""
+  model: qwen2.5:7b
+  api_key: "YOUR_LLM_API_KEY_HERE"
+
+tts:
+  engine: auto
+  muted: false
+  sherpa_speed: 1.08
+  voice: zh-CN-XiaoxiaoNeural
+  rate: "+6%"
+  pitch: "-2Hz"
+  volume: "+0%"

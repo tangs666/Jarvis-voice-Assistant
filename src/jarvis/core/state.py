@@ -16,6 +16,9 @@ class JarvisState(str, Enum):
     RESEARCHING = "RESEARCHING"
     SPEAKING = "SPEAKING"
     INTERRUPTED = "INTERRUPTED"
+    EXECUTING = "EXECUTING"
+    AWAITING_CONFIRM = "AWAITING_CONFIRM"
+    PAUSED_TAKEOVER = "PAUSED_TAKEOVER"
     ERROR = "ERROR"
 
     @property
@@ -27,6 +30,9 @@ class JarvisState(str, Enum):
             JarvisState.RESEARCHING: "BROWSING",
             JarvisState.SPEAKING: "SPEAKING",
             JarvisState.INTERRUPTED: "ABORTED",
+            JarvisState.EXECUTING: "EXECUTING",
+            JarvisState.AWAITING_CONFIRM: "CONFIRM",
+            JarvisState.PAUSED_TAKEOVER: "PAUSED",
             JarvisState.ERROR: "ERROR",
         }[self]
 

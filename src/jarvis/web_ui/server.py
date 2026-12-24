@@ -110,6 +110,10 @@ class JarvisWebServer:
 
         # Settings & Diagnostics
         app.router.add_get("/api/desktop/windows", self._api_desktop_windows)
+        app.router.add_get("/api/gui/status", self._api_gui_status)
+        app.router.add_get("/api/gui/replay", self._api_gui_replay)
+        app.router.add_post("/api/gui/pause", self._api_gui_pause)
+        app.router.add_post("/api/gui/resume", self._api_gui_resume)
         app.router.add_get("/api/settings", self._api_settings_get)
         app.router.add_post("/api/settings", self._api_settings_save)
         app.router.add_post("/api/settings/test-keenable", self._api_test_keenable)
@@ -495,6 +499,25 @@ class JarvisWebServer:
         wins = await asyncio.to_thread(self.orchestrator.desktop.list_windows, 25)
         return web.json_response({"ok": True, "windows": [w.to_dict() for w in wins]})
 
+    async def _api_gui_status(self, request: web.Request) -> web.Response:
+        return web.json_response({"ok": True, **self.orchestrator.gui_agent.status()})
+
+    async def _api_gui_replay(self, request: web.Request) -> web.Response:
+        return web.json_response(self.orchestrator.gui_agent.get_replay())
+
+    async def _api_gui_pause(self, request: web.Request) -> web.Response:
+        return web.json_response({"ok": True, **self.orchestrator.gui_agent.pause("已暂停")})
+
+    async def _api_gui_resume(self, request: web.Request) -> web.Response:
+        if getattr(self.orchestrator.gui_agent, "_paused_steps", None):
+            loop = getattr(self.orchestrator, "_loop", None)
+            if loop is not None and loop.is_running():
+                asyncio.run_coroutine_threadsafe(self.orchestrator.gui_agent.resume_paused_task(), loop)
+            else:
+                asyncio.create_task(self.orchestrator.gui_agent.resume_paused_task())
+            return web.json_response({"ok": True, "resumed": True, **self.orchestrator.gui_agent.status()})
+        return web.json_response({"ok": True, "resumed": False, **self.orchestrator.gui_agent.resume()})
+
     # ---- Settings ----
     async def _api_settings_get(self, request: web.Request) -> web.Response:
         cfg = self.orchestrator.config
@@ -565,6 +588,20 @@ class JarvisWebServer:
                     cfg.audio.voiceprint_threshold = max(0.2, min(0.95, vt))
                 except (TypeError, ValueError):
                     pass
+        gui_agent = body.get("gui_agent") or {}
+        if gui_agent:
+            if gui_agent.get("startup_mode") in ("manual", "listen", "resident"):
+                cfg.gui_agent.startup_mode = str(gui_agent["startup_mode"])  # type: ignore[assignment]
+            if gui_agent.get("browser_mode") in ("daily", "managed"):
+                cfg.gui_agent.browser_mode = str(gui_agent["browser_mode"])  # type: ignore[assignment]
+            if gui_agent.get("emergency_stop_hotkey"):
+                cfg.gui_agent.emergency_stop_hotkey = str(gui_agent["emergency_stop_hotkey"]).strip()
+            if "confirm_before_send" in gui_agent:
+                cfg.gui_agent.confirm_before_send = bool(gui_agent["confirm_before_send"])
+            if "mouse_takeover_enabled" in gui_agent:
+                cfg.gui_agent.mouse_takeover_enabled = bool(gui_agent["mouse_takeover_enabled"])
+            if isinstance(gui_agent.get("allowed_apps"), list):
+                cfg.gui_agent.allowed_apps = [str(x).strip() for x in gui_agent["allowed_apps"] if str(x).strip()]
         self.orchestrator.reload_config(cfg, persist=True)
         return web.json_response({"ok": True})
 

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,9 +26,6 @@ _CHROME_NOISE_RE = re.compile(
     re.IGNORECASE,
 )
 _OWN_WINDOW_TAGS = ("j.a.r.v.i.s.", "mark xcix", "糖果 (candy)")
-
-_dpi_cache: tuple[float, float] | None = None
-_dpi_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -69,26 +67,28 @@ def _clean_ocr_text(text: str) -> str:
 
 
 def _get_dpi_scale() -> tuple[float, float]:
-    global _dpi_cache
+    """Compute live DPI scale without stale pre-awareness caching."""
     if sys.platform != "win32":
         return 1.0, 1.0
-    with _dpi_lock:
-        if _dpi_cache is not None:
-            return _dpi_cache
-        try:
-            user32 = ctypes.windll.user32
-            log_w = max(1, int(user32.GetSystemMetrics(0)))
-            log_h = max(1, int(user32.GetSystemMetrics(1)))
-            full = ImageGrab.grab()
-            phys_w, phys_h = full.size
-            sx = phys_w / log_w if phys_w > 0 else 1.0
-            sy = phys_h / log_h if phys_h > 0 else 1.0
-            if 0.5 <= sx <= 4.0 and 0.5 <= sy <= 4.0:
-                _dpi_cache = (sx, sy)
-                return _dpi_cache
-        except Exception:
-            pass
-        return 1.0, 1.0
+    try:
+        from jarvis.gui_agent.sensing.screen_sensor import enable_dpi_awareness
+
+        enable_dpi_awareness()
+    except Exception:
+        pass
+    try:
+        user32 = ctypes.windll.user32
+        log_w = max(1, int(user32.GetSystemMetrics(0)))
+        log_h = max(1, int(user32.GetSystemMetrics(1)))
+        full = ImageGrab.grab()
+        phys_w, phys_h = full.size
+        sx = phys_w / log_w if phys_w > 0 else 1.0
+        sy = phys_h / log_h if phys_h > 0 else 1.0
+        if 0.5 <= sx <= 4.0 and 0.5 <= sy <= 4.0:
+            return sx, sy
+    except Exception:
+        pass
+    return 1.0, 1.0
 
 
 def _get_window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
@@ -102,8 +102,14 @@ def _get_window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
 
 
-def ocr_pil_image(img: Image.Image, *, upscale: float | None = None, timeout: float = 12.0) -> list[OCRLine]:
-    """Run Windows 11 built-in WinRT Chinese OCR on a PIL image and return bounding boxes in image coords."""
+def ocr_pil_image(
+    img: Image.Image,
+    *,
+    upscale: float | None = None,
+    timeout: float = 12.0,
+    token: Any = None,
+) -> list[OCRLine]:
+    """Run Windows 11 built-in WinRT Chinese OCR with cancellable Popen polling."""
     if sys.platform != "win32" or not _OCR_SCRIPT_PATH.is_file():
         return []
     work = img.convert("RGB")
@@ -113,12 +119,13 @@ def ocr_pil_image(img: Image.Image, *, upscale: float | None = None, timeout: fl
 
     fd, tmp_name = tempfile.mkstemp(prefix="jarvis_ocr_", suffix=".png")
     tmp_path = Path(tmp_name)
+    proc: subprocess.Popen[str] | None = None
     try:
         import os
 
         os.close(fd)
         work.save(tmp_path, format="PNG")
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             [
                 "powershell",
                 "-NoProfile",
@@ -129,14 +136,24 @@ def ocr_pil_image(img: Image.Image, *, upscale: float | None = None, timeout: fl
                 "-ImgPath",
                 str(tmp_path),
             ],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="ignore",
-            timeout=timeout,
-            check=False,
         )
-        raw = (proc.stdout or "").strip()
+        deadline = time.monotonic() + max(0.5, float(timeout))
+        while proc.poll() is None:
+            if (token is not None and getattr(token, "is_cancelled", False)) or time.monotonic() >= deadline:
+                proc.kill()
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+                return []
+            time.sleep(0.08)
+        stdout_txt, _ = proc.communicate(timeout=1.0)
+        raw = (stdout_txt or "").strip()
         if proc.returncode != 0 or not raw:
             return []
         # Pick the last JSON line in case PowerShell prints a warning banner
@@ -203,8 +220,11 @@ def _parse_chat_context_from_ocr(
         btn_cx = bx0 + int(round((btn.x + btn.w / 2.0) / sx))
         btn_cy = by0 + int(round((btn.y + btn.h / 2.0) / sy))
         send_xy = (btn_cx, btn_cy)
-        ix = int(max(left + w * 0.40, btn_cx - 180))
-        iy = int(max(top + 120, btn_cy - 68))
+        h = max(1, bottom - top)
+        offset_x = max(80, int(w * 0.18))
+        offset_y = max(36, int(h * 0.068))
+        ix = int(max(left + w * 0.40, btn_cx - offset_x))
+        iy = int(max(top + 120, btn_cy - offset_y))
         input_xy = (min(right - 30, ix), min(bottom - 35, iy))
         has_open_chat = True
 
