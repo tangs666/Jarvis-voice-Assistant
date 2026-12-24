@@ -8,8 +8,6 @@ import threading
 from collections.abc import Callable
 from ctypes import wintypes
 
-from PyQt6.QtCore import QAbstractNativeEventFilter, QObject, pyqtSignal
-
 _WM_HOTKEY = 0x0312
 _WM_QUIT = 0x0012
 _MOD_ALT = 0x0001
@@ -40,75 +38,92 @@ def parse_hotkey(spec: str) -> tuple[int, int]:
     return mods, vk
 
 
-class _Win32HotkeyFilter(QAbstractNativeEventFilter):
-    def __init__(self, hotkey_id: int, callback: Callable[[], None]) -> None:
-        super().__init__()
-        self._hotkey_id = hotkey_id
-        self._callback = callback
-
-    def nativeEventFilter(self, event_type: object, message: object) -> tuple[bool, int]:
-        try:
-            if sys.platform == "win32" and message is not None:
-                from ctypes import wintypes
-
-                msg = wintypes.MSG.from_address(int(message))  # type: ignore[arg-type]
-                if msg.message == _WM_HOTKEY and msg.wParam == self._hotkey_id:
-                    self._callback()
-                    return True, 0
-        except Exception:
-            pass
-        return False, 0
+_GLOBAL_HOTKEY_MANAGER_CLS: type | None = None
 
 
-class GlobalHotkeyManager(QObject):
-    """Registers and unregisters a system-wide summon hotkey cleanly."""
+def _get_global_hotkey_manager_cls() -> type:
+    """Lazy-load legacy PyQt6 GlobalHotkeyManager so PySide6 v2 mode never loads PyQt6 DLLs."""
+    global _GLOBAL_HOTKEY_MANAGER_CLS
+    if _GLOBAL_HOTKEY_MANAGER_CLS is not None:
+        return _GLOBAL_HOTKEY_MANAGER_CLS
 
-    triggered = pyqtSignal()
+    from PyQt6.QtCore import QAbstractNativeEventFilter, QObject, pyqtSignal
 
-    def __init__(self, hotkey: str = "Ctrl+Shift+J", parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self.hotkey = hotkey
-        self._registered = False
-        self._filter: _Win32HotkeyFilter | None = None
+    class _Win32HotkeyFilter(QAbstractNativeEventFilter):
+        def __init__(self, hotkey_id: int, callback: Callable[[], None]) -> None:
+            super().__init__()
+            self._hotkey_id = hotkey_id
+            self._callback = callback
 
-    @property
-    def is_registered(self) -> bool:
-        return self._registered
+        def nativeEventFilter(self, event_type: object, message: object) -> tuple[bool, int]:
+            try:
+                if sys.platform == "win32" and message is not None:
+                    msg = wintypes.MSG.from_address(int(message))  # type: ignore[arg-type]
+                    if msg.message == _WM_HOTKEY and msg.wParam == self._hotkey_id:
+                        self._callback()
+                        return True, 0
+            except Exception:
+                pass
+            return False, 0
 
-    def register(self) -> bool:
-        if sys.platform != "win32" or self._registered:
-            return False
-        try:
-            from PyQt6.QtWidgets import QApplication
+    class GlobalHotkeyManager(QObject):
+        """Registers and unregisters a system-wide summon hotkey cleanly (legacy PyQt6 HUD)."""
 
-            app = QApplication.instance()
-            if app is None or app.platformName().lower() == "offscreen":
+        triggered = pyqtSignal()
+
+        def __init__(self, hotkey: str = "Ctrl+Shift+J", parent: QObject | None = None) -> None:
+            super().__init__(parent)
+            self.hotkey = hotkey
+            self._registered = False
+            self._filter: _Win32HotkeyFilter | None = None
+
+        @property
+        def is_registered(self) -> bool:
+            return self._registered
+
+        def register(self) -> bool:
+            if sys.platform != "win32" or self._registered:
                 return False
-            mods, vk = parse_hotkey(self.hotkey)
-            ok = bool(ctypes.windll.user32.RegisterHotKey(None, _HOTKEY_ID, mods, vk))
-            if ok:
-                self._filter = _Win32HotkeyFilter(_HOTKEY_ID, self.triggered.emit)
-                app.installNativeEventFilter(self._filter)
-                self._registered = True
-            return ok
-        except Exception:
-            return False
+            try:
+                from PyQt6.QtWidgets import QApplication
 
-    def unregister(self) -> None:
-        if not self._registered:
-            return
-        try:
-            from PyQt6.QtWidgets import QApplication
+                app = QApplication.instance()
+                if app is None or app.platformName().lower() == "offscreen":
+                    return False
+                mods, vk = parse_hotkey(self.hotkey)
+                ok = bool(ctypes.windll.user32.RegisterHotKey(None, _HOTKEY_ID, mods, vk))
+                if ok:
+                    self._filter = _Win32HotkeyFilter(_HOTKEY_ID, self.triggered.emit)
+                    app.installNativeEventFilter(self._filter)
+                    self._registered = True
+                return ok
+            except Exception:
+                return False
 
-            app = QApplication.instance()
-            if app is not None and self._filter is not None:
-                app.removeNativeEventFilter(self._filter)
-            if sys.platform == "win32":
-                ctypes.windll.user32.UnregisterHotKey(None, _HOTKEY_ID)
-        except Exception:
-            pass
-        self._registered = False
-        self._filter = None
+        def unregister(self) -> None:
+            if not self._registered:
+                return
+            try:
+                from PyQt6.QtWidgets import QApplication
+
+                app = QApplication.instance()
+                if app is not None and self._filter is not None:
+                    app.removeNativeEventFilter(self._filter)
+                if sys.platform == "win32":
+                    ctypes.windll.user32.UnregisterHotKey(None, _HOTKEY_ID)
+            except Exception:
+                pass
+            self._registered = False
+            self._filter = None
+
+    _GLOBAL_HOTKEY_MANAGER_CLS = GlobalHotkeyManager
+    return GlobalHotkeyManager
+
+
+def __getattr__(name: str) -> object:
+    if name == "GlobalHotkeyManager":
+        return _get_global_hotkey_manager_cls()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def probe_hotkey_conflicts(hotkey_specs: dict[str, str]) -> list[dict[str, object]]:

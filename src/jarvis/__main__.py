@@ -154,6 +154,8 @@ def _cmd_cli() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="jarvis", description=f"J.A.R.V.I.S. {__codename__}")
+    parser.add_argument("--v2", action="store_true", help="Launch PySide6 3-layer floating orb + console UI v2")
+    parser.add_argument("--mic-test", action="store_true", help="Start UI v2 with live microphone reaction test active")
     parser.add_argument("--qt", action="store_true", help="Launch legacy PyQt6 HUD")
     parser.add_argument("--browser", action="store_true", help="Open WebGL2 HUD in Edge/browser app window")
     parser.add_argument("--orb", action="store_true", help="Start in 3D Mini Floating Orb mode")
@@ -193,6 +195,10 @@ def main(argv: list[str] | None = None) -> int:
 
     from jarvis.app import run_qt_gui, run_web_desktop
 
+    if args.v2:
+        from jarvis.ui_v2.manager import run_pyside6_ui
+
+        return run_pyside6_ui(mic_test=bool(args.mic_test))
     if args.helmet:
         return run_qt_gui(start_mode="helmet")
     if args.orb:

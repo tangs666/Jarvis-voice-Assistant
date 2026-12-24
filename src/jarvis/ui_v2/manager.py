@@ -6,7 +6,7 @@ import sys
 import time
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QObject, Qt, Signal
 from PySide6.QtWebEngineCore import QWebEngineProfile
 from PySide6.QtWidgets import QApplication
 
@@ -51,7 +51,7 @@ class JarvisV2UIManager:
         self.orchestrator = orchestrator
 
         # ONE shared WebEngineProfile for both OrbWindow and ConsoleWindow (minimizes memory!)
-        self.profile = QWebEngineProfile("jarvis_v2_shared")
+        self.profile = QWebEngineProfile("jarvis_v2_shared", QApplication.instance())
         self.profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
         self.profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.NoPersistentCookies)
 
@@ -319,6 +319,7 @@ def run_pyside6_ui(*, mic_test: bool = False) -> int:
         print("[错误] 当前没有桌面会话，无法执行GUI操作")
         return 1
 
+    QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication.instance() or QApplication(sys.argv)
     orchestrator = JarvisOrchestrator(config)
     orchestrator.start()
