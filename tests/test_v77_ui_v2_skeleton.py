@@ -83,10 +83,12 @@ def test_ui_v2_static_hygiene_no_native_layout_widgets_and_zero_cdn() -> None:
 
 def test_orb_shader_stage5_structure() -> None:
     shader_js = (WEB_DIR / "orb_shader.js").read_text(encoding="utf-8")
-    # Single WebGL context + 2 independent billboard streamer quads + low-spec + Canvas2D fallback
+    # Single WebGL context + 3D folded ribbon mesh + tilted orbital ring + dotted-mesh tail + smooth dust points
     assert shader_js.count('getContext("webgl"') == 1
-    assert "quadTailRight" in shader_js
-    assert "quadTailBottom" in shader_js
+    assert "progRibbon" in shader_js
+    assert "progRing" in shader_js
+    assert "progTail" in shader_js
+    assert "progDust" in shader_js
     assert "Canvas2DOrbRenderer" in shader_js
     assert "lowSpec" in shader_js
     for st in ("idle", "listening", "thinking", "speaking", "confirm", "error"):
