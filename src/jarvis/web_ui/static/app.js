@@ -145,7 +145,7 @@
           brain.setFacts(p.facts || []);
           turnBubbles.clear();
           $("chat-scroll").innerHTML = "";
-          addMsg("notice", renderMd("◈ **糖果 (Candy)** · 贾维斯式 **Mark XCIX** WebGL2 全息驾驶舱已启动 — 搭载 **SenseVoiceSmall** 中文高精识别、**22kHz Matcha-Vocos** 本地神经语音与 **RTX 5060** 本地加速引擎。"));
+          addMsg("notice", renderMd("◈ **糖果 (Candy)** · 贾维斯式 **Mark XCIX v6.3.1** 全息驾驶舱已启动 — 已修复应用置顶失败回退与口语尾音路由，杜绝假装打开。"));
           (p.messages || []).slice(-10).forEach((m) => addMsg(m.role === "user" ? "user" : "assistant", renderMd(m.content), m.role === "user" ? "COMMANDER" : activePersonaLabel));
           break;
 
@@ -212,9 +212,13 @@
           logThought(`🌐 Keenable ${p.mode}: ${p.query} (${(p.sources || []).length} sources)`);
           break;
 
-        case "TOOL_CALL_START":
-          logThought(`⚙ 调用工具 ${p.name}`);
+        case "TOOL_CALL_START": {
+          const args = p.arguments && typeof p.arguments === "object"
+            ? Object.entries(p.arguments).filter(([, v]) => v !== "" && v != null).map(([k, v]) => `${k}=${String(v).slice(0, 24)}`).join(", ")
+            : "";
+          logThought(args ? `⚙ 执行 ${p.name}: ${args}` : `⚙ 调用工具 ${p.name}`);
           break;
+        }
 
         case "ACTION_CONFIRM_REQUEST":
           addConfirmCard(p);

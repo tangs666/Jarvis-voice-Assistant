@@ -109,6 +109,7 @@ class JarvisWebServer:
         app.router.add_delete("/api/memory/{id}", self._api_memory_delete)
 
         # Settings & Diagnostics
+        app.router.add_get("/api/desktop/windows", self._api_desktop_windows)
         app.router.add_get("/api/settings", self._api_settings_get)
         app.router.add_post("/api/settings", self._api_settings_save)
         app.router.add_post("/api/settings/test-keenable", self._api_test_keenable)
@@ -186,6 +187,7 @@ class JarvisWebServer:
                         gpu = await asyncio.to_thread(get_gpu_stats)
                         self._gpu_cache = gpu.to_dict() if gpu else None
                     win = await asyncio.to_thread(get_active_window_context)
+                    self.orchestrator.desktop.record_external_window(win.title, win.process_name, win.hwnd)
 
                     payload = {
                         "heartbeat": self._heartbeat,
@@ -242,6 +244,7 @@ class JarvisWebServer:
             "voiceprint": orch.voiceprint_status(),
             "asr": orch.asr.name,
             "tts": orch.tts.name,
+            "desktop_control": True,
             "messages": msgs,
             "facts": facts,
         }
@@ -487,6 +490,10 @@ class JarvisWebServer:
         fid = int(request.match_info["id"])
         ok = self.orchestrator.memory.delete_fact(fid)
         return web.json_response({"ok": ok})
+
+    async def _api_desktop_windows(self, request: web.Request) -> web.Response:
+        wins = await asyncio.to_thread(self.orchestrator.desktop.list_windows, 25)
+        return web.json_response({"ok": True, "windows": [w.to_dict() for w in wins]})
 
     # ---- Settings ----
     async def _api_settings_get(self, request: web.Request) -> web.Response:

@@ -116,7 +116,19 @@ def register_extended_tools(
         name = str(args.get("name", "")).strip()
         if not name:
             return ToolResult(name="launch_app", ok=False, summary="请提供应用名称 name。")
+        # Smart focus: only return early if the existing window is ACTUALLY brought to foreground
+        from jarvis.os_control.desktop import DesktopController
+
+        dc = DesktopController()
+        existing = dc.find_window(name)
+        if existing is not None:
+            ok_f, msg_f = dc.focus_window(name)
+            if ok_f:
+                return ToolResult(name="launch_app", ok=True, summary=f"应用已运行，{msg_f}")
         ok, msg = launcher.launch(name)
+        if ok:
+            await asyncio.sleep(0.35)
+            dc.focus_window(name)
         return ToolResult(name="launch_app", ok=ok, summary=msg)
 
     async def _top_procs(args: dict[str, Any], __: CancellationToken | None) -> ToolResult:

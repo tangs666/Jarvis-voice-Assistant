@@ -25,10 +25,18 @@ from jarvis.llm.base import LLMProvider, ToolCallRequest
 from jarvis.llm.factory import create_llm_provider
 from jarvis.memory.personas import detect_role_command, get_persona, list_personas
 from jarvis.memory.store import MemoryStore
+from jarvis.os_control.action_router import (
+    PendingChatAction,
+    parse_direct_action,
+    parse_followup_action,
+)
+from jarvis.os_control.browser_cdp import EdgeCDPController
+from jarvis.os_control.desktop import DesktopController
 from jarvis.os_control.guard import ActionGuard
 from jarvis.os_control.windows import AppLauncher, control_media_or_volume, get_gpu_stats
 from jarvis.protocols import build_combat_diagnostics, run_morning_briefing
 from jarvis.sentinel import JarvisSentinel, extract_candidate_facts
+from jarvis.tools.desktop_browser_tools import register_desktop_browser_tools
 from jarvis.tools.extended_tools import register_extended_tools
 from jarvis.tools.keenable_tools import register_keenable_tools
 from jarvis.tools.memory_tools import register_memory_tools
@@ -48,21 +56,65 @@ _WEB_INTENT_RE = re.compile(
     r"特朗普|习近平|歌曲|电影|上线|怎么样了|参数)",
     re.IGNORECASE,
 )
+_DIRECT_CONTROL_INTENT_RE = re.compile(
+    r"("
+    r"(?:打开|拉起|启动|前往|跳转到)\s*.{0,16}(?:edge|chrome|b站|bilibili|哔哩哔哩|知乎|百度|必应|bing|github|淘宝|京东|小红书|抖音|微博|豆瓣|youtube|google|谷歌|浏览器|网页|网站|微信|qq|记事本|计算器|画图|任务管理器|终端|vscode|酷狗|网易云|波点|wps|word|excel|ppt|剪映|学习通|文件夹|目录|桌面|下载|文档|图片|音乐|c盘|d盘|重要文件|停止系统)|"
+    r"用\s*(?:edge|chrome|浏览器|真浏览器)|"
+    r"在\s*(?:edge|浏览器|网页|当前网页|当前页面|qq|微信)\s*(?:里|中|上)|"
+    r"帮我点|点击一下|点击|滚动|翻页|往下滑|往上滑|后退|返回上一页|关掉标签页|关闭标签页|"
+    r"(?:总结|读|看看|读取).{0,6}(?:当前网页|这个网页|当前页面)|"
+    r"切到|切换窗口|列出.{0,4}窗口|有哪些窗口|查看.{0,4}窗口|最小化|最大化|还原窗口|关闭窗口|显示桌面|"
+    r"输入文字|帮我写|帮我打字|聊天框|输入框|发消息|发一条|发送给|快捷键|按一下|按下|粘贴|复制|保存一下|打开文件夹"
+    r")",
+    re.IGNORECASE,
+)
 _TOOL_INTENT_RE = re.compile(
     r"("
     r"search|web|url|http|news|weather|time|date|clock|cpu|ram|memory|gpu|process|app|open|launch|"
     r"volume|mute|music|media|play|pause|next|prev|screen|vision|screenshot|file|doc|pdf|docx|"
     r"remember|recall|remind|timer|monitor|watch|code|python|exec|run|calc|briefing|dossier|timemachine|"
+    r"edge|chrome|bilibili|b站|哔哩哔哩|知乎|百度|必应|github|淘宝|京东|小红书|抖音|微博|微信|qq|酷狗|网易云|波点|wps|word|excel|学习通|"
     r"gpt|openai|chatgpt|claude|gemini|deepseek|特朗普|习近平|会谈|会晤|总统|主席|事件|歌曲|电影|"
     r"搜索|搜一下|查一下|查一查|帮我搜|帮我查|给我查|查询|浏览器|调研|网页|链接|官网|新闻|热搜|股价|天气|"
     r"最新|最近|目前|现在|今年|刚刚|实时|推出|发布|版本|模型|更新|上线|多少钱|排名|比分|参数|怎么样了|"
     r"时间|几点|日期|几号|星期|今天|明天|昨天|提醒|闹钟|倒计时|记住|记得|忘了|回忆|偏好|"
     r"监控|哨兵|简报|档案|时光机|打开|启动|关闭|音量|调大|调小|静音|播放|暂停|切歌|上一首|下一首|"
-    r"截屏|截图|屏幕|看屏幕|识屏|画面|文档|文件|读取|进程|内存|显卡|cpu|gpu|系统状态|体检|"
+    r"截屏|截图|屏幕|看屏幕|识屏|画面|文档|文件|文件夹|目录|桌面|下载|读取|进程|内存|显卡|cpu|gpu|系统状态|体检|"
+    r"切到|窗口|最小化|最大化|还原|点击|滚动|翻页|后退|返回上一页|打字|输入文字|输入|聊天框|输入框|发消息|发一条|发送|找到|找一下|快捷键|按一下|复制|粘贴|保存|"
     r"代码|python|运行|执行|计算|帮我算"
     r")",
     re.IGNORECASE,
 )
+_CONTROL_TOOL_NAMES = frozenset(
+    {
+        "browser_open",
+        "browser_control",
+        "launch_app",
+        "window_control",
+        "desktop_input",
+        "open_folder",
+        "send_chat_message",
+        "inspect_active_chat",
+        "control_media_volume",
+        "capture_screen_vision",
+        "get_active_window",
+    }
+)
+_FAKE_ACTION_CLAIM_RE = re.compile(
+    r"(我已经(?:为|帮)?[你您]?(?:打开|输入|填入|写好|发送|切换|启动)|"
+    r"已经(?:将|把).{0,24}(?:输入|填入|写|发)|"
+    r"已经(?:成功)?(?:为|帮)?[你您]?(?:打开|输入|填入|写好|发送|切换|启动)|"
+    r"应用已运行|已运行|并?切换到了|正在切换|"
+    r"正在(?:为|帮)?[你您]?打开|成功启动|已成功(?:打开|启动|输入|发送)|"
+    r"(?:应该)?已经(?:打开|启动|切换)|"
+    r"正在切换到.{0,12}窗口|"
+    r"已(?:为[你您]|帮[你您])?(?:打开|输入|填入|写好|发送|启动))"
+)
+
+
+def is_direct_control_intent(user_text: str) -> bool:
+    """Return True when the user explicitly asks to drive real Edge or Windows desktop apps/windows."""
+    return bool(_DIRECT_CONTROL_INTENT_RE.search(user_text or ""))
 _SEARCH_FILLER_RE = re.compile(
     r"(你去网上查一下|你去网上查|我叫你通过浏览器查询啊|我叫你通过浏览器查询|通过浏览器查询|通过浏览器查|"
     r"这样吧[，,]?你给我查|你给我查一下|你给我查|帮我查一下|帮我搜一下|帮我查|帮我搜|查一下|搜一下|"
@@ -150,6 +202,8 @@ class JarvisOrchestrator:
 
         self.sfx = StarkSFX(enabled=enable_audio_hardware and config.sentinel.sfx_enabled)
         self.launcher = AppLauncher()
+        self.browser_cdp = EdgeCDPController()
+        self.desktop = DesktopController()
         self.guard = ActionGuard(
             on_request=lambda payload: self.events.emit(EventType.ACTION_CONFIRM_REQUEST, payload),
         )
@@ -189,6 +243,7 @@ class JarvisOrchestrator:
 
         self._pending_images_b64: list[str] = []
         self._pending_doc_context: str = ""
+        self._pending_chat: PendingChatAction | None = None
         self._turn_seq = 0
         self._turn_first_ms: dict[int, float] = {}
         self._active_turn: TurnContext | None = None
@@ -209,6 +264,7 @@ class JarvisOrchestrator:
             self.launcher,
             on_screen_captured=lambda cap: self.events.emit(EventType.SCREEN_CAPTURED, cap.to_dict()),
         )
+        register_desktop_browser_tools(self.tools, self.browser_cdp, self.desktop, self.guard, self.launcher)
 
     def _handle_reminder(self, message: str) -> None:
         self.sfx.play("alert_tone")
@@ -329,6 +385,7 @@ class JarvisOrchestrator:
         self._started = False
 
     async def _aclose_clients(self) -> None:
+        await self.browser_cdp.aclose()
         await self.keenable.aclose()
         await self.llm.aclose()
         await self.tts.aclose()
@@ -676,7 +733,9 @@ class JarvisOrchestrator:
                 "- `/gpu` — 查看全舰硬件与 NVIDIA GPU 体检报告\n"
                 "- `/vision` — 截取当前屏幕画面供多模态分析\n"
                 "- `/doc <文件路径>` — 解析本地 PDF / Word / 代码 / 文本\n"
-                "- `/apps <应用名>` — 模糊启动本机应用\n"
+                "- `/apps <应用名>` — 模糊启动或置顶本机应用\n"
+                "- `/browser <网站或URL> [搜索词]` — 在本机真实 Edge 中打开/搜索\n"
+                "- `/windows` — 列出当前桌面可见窗口\n"
                 "- `/vol <up|down|mute>` — 控制 Windows 音量\n"
                 "- `/theme <stark_gold|arc_cyan|combat_red>` — 切换斯塔克 HUD 主题\n"
                 "- `/persona <jarvis|candy|architect|researcher>` — 切换人格与音色\n"
@@ -747,6 +806,28 @@ class JarvisOrchestrator:
                 reply = "用法：`/apps <应用名>`，例如 `/apps 计算器` 或 `/apps chrome`"
             else:
                 _, reply = self.launcher.launch(arg)
+            self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": reply}, turn_id=tid)
+            return reply, []
+
+        if cmd == "/browser":
+            if not arg:
+                reply = "用法：`/browser <网站或URL> [可选搜索词]`，例如 `/browser B站 钢铁侠`"
+            else:
+                bparts = arg.split(maxsplit=1)
+                b_target = bparts[0]
+                b_query = bparts[1].strip() if len(bparts) > 1 else ""
+                self.state_machine.transition(JarvisState.RESEARCHING, f"Edge 操控: {b_target[:20]}", turn_id=tid)
+                snap = await self.browser_cdp.open_page(b_target, search_query=b_query, token=token)
+                if snap.get("ok"):
+                    reply = f"已在本机 Edge 打开：**{snap.get('title') or b_target}**\nURL：`{snap.get('url')}`"
+                else:
+                    reply = f"Edge 打开失败：{snap.get('error')}"
+            self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": reply}, turn_id=tid)
+            return reply, []
+
+        if cmd == "/windows":
+            _, reply = self.desktop.window_action("list")
+            reply = f"### ◈ 当前桌面可见窗口\n{reply}"
             self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": reply}, turn_id=tid)
             return reply, []
 
@@ -958,6 +1039,8 @@ class JarvisOrchestrator:
     ) -> tuple[str, list[dict[str, Any]]]:
         if not self.config.llm.auto_web_routing:
             return "", []
+        if is_direct_control_intent(user_text):
+            return "", []
         urls = _URL_RE.findall(user_text)
         if urls:
             self.state_machine.transition(JarvisState.RESEARCHING, "Keenable 自动读取链接", turn_id=turn.turn_id)
@@ -1050,6 +1133,18 @@ class JarvisOrchestrator:
 
         collected_sources: list[dict[str, Any]] = []
         if use_tools_for_turn:
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "工具路由指引：\n"
+                        "- 查实时新闻/信息问答 → 优先用 `keenable_search` / `keenable_fetch`；\n"
+                        "- 在本机真实 Edge 打开网站/搜索/输入/点击/滚动/读当前页 → 用 `browser_open` / `browser_control`；\n"
+                        "- 打开或操控桌面软件、文件夹、窗口、快捷键、打字、QQ/微信发消息 → 用 `launch_app` / `open_folder` / `window_control` / `desktop_input` / `send_chat_message` / `control_media_volume`。\n"
+                        "- 严禁在未调用工具的情况下假装已经打开了应用、文件夹或网页！必须真实调用工具，并严格按工具返回结果如实回复。"
+                    ),
+                }
+            )
             web_ctx, auto_sources = await self._maybe_auto_prefetch_web(user_text, turn, history_records=history_records)
             if web_ctx:
                 today_str = datetime.datetime.now().strftime("%Y-%m-%d")
@@ -1091,7 +1186,70 @@ class JarvisOrchestrator:
 
         effective_speak = speak_reply and not self.tts_muted
 
-        # Fast-path for casual conversation: skip 16 tool schemas and stream TTS from token #1!
+        # 1. Resolve multi-turn pending QQ/WeChat action first (e.g. Turn 2: "是张三的聊天框")
+        direct = None
+        if self._pending_chat is not None:
+            if self._pending_chat.is_expired():
+                self._pending_chat = None
+            else:
+                followup = parse_followup_action(user_text, self._pending_chat)
+                if followup is not None:
+                    self._pending_chat = None
+                    if followup.tool == "__cancel_pending__":
+                        reply = "好的，已取消刚才的待发消息。"
+                        self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": reply}, turn_id=tid)
+                        if effective_speak:
+                            await self._speak_one_shot(reply, token=token)
+                        return reply, collected_sources
+                    direct = followup
+
+        # 2. Deterministic zero-hallucination fast path for explicit desktop & browser commands
+        if direct is None:
+            direct = parse_direct_action(user_text, self.launcher)
+        if direct is not None:
+            call_id = f"direct_{tid}"
+            self.state_machine.transition(JarvisState.RESEARCHING, f"执行 {direct.tool}...", turn_id=tid)
+            self.events.emit(
+                EventType.TOOL_CALL_START,
+                {"id": call_id, "name": direct.tool, "arguments": direct.arguments},
+                turn_id=tid,
+            )
+            if direct.tool == "send_chat_message" and direct.arguments.get("auto_send"):
+                self.sfx.play("wake_ping")
+            res = await self.tools.execute(
+                ToolCallRequest(id=call_id, name=direct.tool, arguments=direct.arguments),
+                token=token,
+            )
+            self.events.emit(
+                EventType.TOOL_CALL_RESULT,
+                {"id": call_id, "name": direct.tool, "ok": res.ok, "latency_ms": round(res.latency_ms, 1), "credits": 0.0},
+                turn_id=tid,
+            )
+            # Save pending chat context when QQ/WeChat has no open chat yet or after a draft succeeds
+            if direct.tool == "send_chat_message" and isinstance(res.data, dict):
+                if res.data.get("needs_contact"):
+                    self._pending_chat = PendingChatAction(
+                        app=str(res.data.get("app") or direct.arguments.get("app") or "qq"),
+                        contact="",
+                        message=str(res.data.get("message") or direct.arguments.get("message") or ""),
+                        auto_send=bool(res.data.get("auto_send", False)),
+                    )
+                elif res.ok and not res.data.get("auto_send"):
+                    self._pending_chat = PendingChatAction(
+                        app=str(res.data.get("app") or direct.arguments.get("app") or "qq"),
+                        contact=str(res.data.get("contact") or direct.arguments.get("contact") or ""),
+                        message=str(res.data.get("message") or direct.arguments.get("message") or ""),
+                        auto_send=False,
+                        awaiting_send_confirm=True,
+                    )
+            reply = res.summary
+            self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": reply}, turn_id=tid)
+            if effective_speak and reply:
+                speak_line = reply.splitlines()[0][:80]
+                await self._speak_one_shot(speak_line, token=token)
+            return reply, collected_sources
+
+        # Fast-path for casual conversation: skip all tool schemas and stream TTS from token #1!
         if not use_tools_for_turn:
             self.state_machine.transition(JarvisState.THINKING, "极速思考中...", turn_id=tid)
             final_text = await self._stream_llm_with_tts(
@@ -1102,9 +1260,16 @@ class JarvisOrchestrator:
             )
             return final_text, collected_sources
 
-        tool_schemas = self.tools.openai_schemas()
+        tool_schemas = (
+            [s for s in self.tools.openai_schemas() if s["function"]["name"] in _CONTROL_TOOL_NAMES]
+            if is_direct_control_intent(user_text)
+            else self.tools.openai_schemas()
+        )
         max_rounds = max(1, self.config.llm.max_tool_rounds + 1)
         final_text = ""
+        executed_any_tool = False
+        hallucination_retried = False
+        is_ctrl = is_direct_control_intent(user_text)
 
         for round_idx in range(max_rounds):
             token.raise_if_cancelled()
@@ -1114,7 +1279,7 @@ class JarvisOrchestrator:
                 messages,
                 tools=tool_schemas if allow_tools else None,
                 turn=turn,
-                speak_reply=effective_speak,
+                speak_reply=False if (is_ctrl and not executed_any_tool) else effective_speak,
             )
 
             if not tool_calls and allow_tools and ("<tool_call>" in text_out or "```" in text_out):
@@ -1125,8 +1290,29 @@ class JarvisOrchestrator:
                     tool_calls = parsed_calls
 
             if not tool_calls:
+                # Hard anti-hallucination guard for desktop/browser control turns
+                if is_ctrl and not executed_any_tool and _FAKE_ACTION_CLAIM_RE.search(text_out):
+                    if not hallucination_retried and allow_tools:
+                        hallucination_retried = True
+                        self.events.log("检测到未调用工具却声称已完成操作，正在强制重试。", "WARN", turn_id=tid)
+                        messages.append({"role": "assistant", "content": text_out})
+                        messages.append(
+                            {
+                                "role": "system",
+                                "content": "系统检测：你刚才没有调用任何工具，严禁声称已经完成操作！请立刻调用对应工具，或如实说明无法执行。",
+                            }
+                        )
+                        continue
+                    final_text = (
+                        "未能自动执行该桌面操作（未触发实际工具调用）。"
+                        "你可以换一种更明确的说法，例如：「在QQ里找到张三，输入在吗，不要发送」或「在QQ聊天框里输入你好但是不发送」。"
+                    )
+                    self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": final_text}, turn_id=tid)
+                    break
                 final_text = text_out
                 break
+
+            executed_any_tool = True
 
             messages.append(
                 {

@@ -1,18 +1,18 @@
 @echo off
-chcp 65001 >nul
+setlocal
 cd /d "%~dp0"
-title ç³–æœ (Candy) Â· è´¾ç»´æ–¯å¼ Mark XCIX
-echo æ­£åœ¨å¯åŠ¨ ç³–æœ (Candy) Â· è´¾ç»´æ–¯å¼å…¨æ¯è¯­éŸ³åŠ©æ‰‹...
-echo ï¼ˆçŸ­æŒ‰ç©ºæ ¼ç¬æ—¶æ‰“æ–­ / é•¿æŒ‰ç©ºæ ¼è¯´è¯æ¾å¼€å³å‘ï¼‰
+title ÌÇ¹û (Candy) - ¼ÖÎ¬Ë¹Ê½ Mark XCIX
+echo ÕıÔÚÆô¶¯ ÌÇ¹û (Candy) - ¼ÖÎ¬Ë¹Ê½È«Ï¢ÓïÒôÖúÊÖ...
+echo £¨¶Ì°´¿Õ¸ñË²Ê±´ò¶Ï / ³¤°´¿Õ¸ñËµ»°ËÉ¿ª¼´·¢£©
 echo.
 if not exist ".venv\Scripts\python.exe" (
-    echo [é”™è¯¯] æœªæ‰¾åˆ°è™šæ‹Ÿç¯å¢ƒ .venv\Scripts\python.exe
+    echo [´íÎó] Î´ÕÒµ½ĞéÄâ»·¾³ .venv\Scripts\python.exe
     pause
     exit /b 1
 )
 ".venv\Scripts\python.exe" jarvis_gui.py %*
 if errorlevel 1 (
     echo.
-    echo [æç¤º] ç¨‹åºå¼‚å¸¸é€€å‡ºï¼Œè¯·æŸ¥çœ‹ä¸Šæ–¹æŠ¥é”™ä¿¡æ¯ã€‚
+    echo [ÌáÊ¾] ³ÌĞòÒì³£ÍË³ö£¬Çë²é¿´ÉÏ·½±¨´íĞÅÏ¢¡£
     pause
 )
