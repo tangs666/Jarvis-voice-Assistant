@@ -462,8 +462,28 @@ class ScreenSensor:
         except Exception:
             pass
 
-        # Self-drawn UI fallback (e.g. Tkinter / WPF / Canvas login dialogs) when UIA only exposes generic wrappers
-        generic_uia_names = {"", "pane", "custom", "tkchild", "tk", "client", "window", "root", "desktop"}
+        # Self-drawn UI fallback (e.g. Tkinter / WPF / Canvas login dialogs) when UIA only exposes generic wrappers / OS chrome
+        generic_uia_names = {
+            "",
+            "pane",
+            "custom",
+            "tkchild",
+            "tk",
+            "client",
+            "window",
+            "root",
+            "desktop",
+            "系统",
+            "system",
+            "最小化",
+            "minimize",
+            "最大化",
+            "maximize",
+            "还原",
+            "restore",
+            "关闭",
+            "close",
+        }
         if not foc_name.strip() and not is_chat_app_window(win.title, win.process):
             win_area = 0
             if win.rect:

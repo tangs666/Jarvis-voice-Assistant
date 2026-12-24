@@ -380,11 +380,16 @@ def test_screen_sensor_generic_uia_wrappers_trigger_ocr_fallback() -> None:
     fake_img = Image.new("RGB", (320, 130), (245, 245, 245))
     fake_ocr_line = SimpleNamespace(text="请输入密码")
 
-    # Simulate UIA returning ONLY generic wrappers ("Pane", "TkChild", and window title itself)
+    # Simulate UIA returning ONLY generic wrappers / OS title-bar chrome controls
     generic_ctrls = [
-        UIElementInfo(name="Pane", control_type="PaneControl"),
-        UIElementInfo(name="TkChild", control_type="PaneControl"),
+        UIElementInfo(name="Window", control_type="WindowControl"),
         UIElementInfo(name="账号中心", control_type="WindowControl"),
+        UIElementInfo(name="系统", control_type="MenuBarControl"),
+        UIElementInfo(name="最小化", control_type="ButtonControl"),
+        UIElementInfo(name="最大化", control_type="ButtonControl"),
+        UIElementInfo(name="关闭", control_type="ButtonControl"),
+        UIElementInfo(name="系统", control_type="MenuItemControl"),
+        UIElementInfo(name="TkChild", control_type="PaneControl"),
     ]
     fake_auto = types.ModuleType("uiautomation")
     fake_auto.GetFocusedControl = lambda: None  # type: ignore[attr-defined]
