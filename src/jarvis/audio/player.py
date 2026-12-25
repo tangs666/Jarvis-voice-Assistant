@@ -68,9 +68,11 @@ class AudioPlayer:
         self,
         on_level: Callable[[AudioFrameMetrics], None] | None = None,
         on_idle: Callable[[], None] | None = None,
+        on_first_audio: Callable[[], None] | None = None,
     ) -> None:
         self._on_level = on_level
         self._on_idle = on_idle
+        self._on_first_audio = on_first_audio
         self._queue: queue.Queue[AudioClip | None] = queue.Queue()
         self._stop_event = threading.Event()
         self._playing = False
@@ -251,6 +253,11 @@ class AudioPlayer:
         while pos < total and self._running:
             if self._stop_event.is_set():
                 return
+            if pos == 0 and self._on_first_audio:
+                try:
+                    self._on_first_audio()
+                except Exception:
+                    pass
             end = min(total, pos + chunk_size)
             chunk = samples[pos:end]
             metrics = analyzer.analyze(chunk)

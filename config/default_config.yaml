@@ -35,6 +35,8 @@ audio:
   channels: 1
   block_ms: 30
   vad_silence_ms: 850
+  vad_endpoint_ms: 300
+  vad_max_wait_ms: 850
   vad_preroll_ms: 300
   vad_min_speech_ms: 220
   vad_energy_multiplier: 2.6
@@ -103,6 +105,7 @@ ui:
   global_hotkey: Ctrl+Shift+J
   orb_position: null
   disable_system_notifications: true
+  show_latency: false
   max_log_lines: 250
   telemetry_interval_ms: 1200
 

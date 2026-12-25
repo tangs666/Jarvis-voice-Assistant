@@ -152,6 +152,7 @@ class ChatStreamWidget(QFrame):
         self._active_bubble_label: QLabel | None = None
         self._active_turn_id: int | None = None
         self._active_text = ""
+        self._partial_label: QLabel | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(12, 10, 12, 10)
@@ -190,7 +191,33 @@ class ChatStreamWidget(QFrame):
                 if url.isLocalFile():
                     self.file_dropped.emit(url.toLocalFile())
 
+    def set_partial_line(self, text: str) -> None:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            self.clear_partial_line()
+            return
+        if self._partial_label is None:
+            lbl = QLabel("")
+            lbl.setWordWrap(True)
+            lbl.setStyleSheet(
+                f"color: {TEXT_SECONDARY}; font-style: italic; font-size: 12px; "
+                "padding: 4px 10px; background: transparent; border: none;"
+            )
+            self._partial_label = lbl
+            self._insert_widget(lbl)
+        self._partial_label.setText(cleaned)
+        self._partial_label.show()
+        self._scroll_to_bottom()
+
+    def clear_partial_line(self) -> None:
+        if self._partial_label is not None:
+            lbl = self._partial_label
+            self._partial_label = None
+            self.vbox.removeWidget(lbl)
+            lbl.deleteLater()
+
     def add_user_message(self, text: str) -> None:
+        self.clear_partial_line()
         self._finish_active_stream()
         ts = datetime.datetime.now().strftime("%H:%M:%S")
         row = QHBoxLayout()
@@ -307,11 +334,19 @@ class ChatStreamWidget(QFrame):
 
     def _insert_widget(self, w: QWidget) -> None:
         idx = max(0, self.vbox.count() - 1)
+        if self._partial_label is not None and w is not self._partial_label:
+            p_idx = self.vbox.indexOf(self._partial_label)
+            if p_idx >= 0:
+                idx = p_idx
         self.vbox.insertWidget(idx, w)
         self._scroll_to_bottom()
 
     def _insert_item_layout(self, lay: QHBoxLayout) -> None:
         idx = max(0, self.vbox.count() - 1)
+        if self._partial_label is not None:
+            p_idx = self.vbox.indexOf(self._partial_label)
+            if p_idx >= 0:
+                idx = p_idx
         self.vbox.insertLayout(idx, lay)
         self._scroll_to_bottom()
 

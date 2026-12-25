@@ -588,6 +588,9 @@ class JarvisHUDWindow(QMainWindow):
             if txt:
                 self.voice_status_pill.setText(txt)
 
+        elif et == EventType.PARTIAL_SPEECH:
+            self.chat.set_partial_line(str(p.get("text", "")))
+
         elif et == EventType.AUDIO_LEVEL:
             level = float(p.get("level", 0.0))
             spec = p.get("spectrum")
@@ -598,6 +601,7 @@ class JarvisHUDWindow(QMainWindow):
             self.mic_meter.setValue(int(min(100, level * 100)))
 
         elif et == EventType.USER_MESSAGE:
+            self.chat.clear_partial_line()
             self.chat.add_user_message(str(p.get("text", "")))
 
         elif et == EventType.ASSISTANT_TOKEN:

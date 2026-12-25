@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import json
 import re
 import threading
 import time
@@ -20,6 +21,7 @@ from jarvis.audio.voiceprint import VoiceprintVerifier
 from jarvis.config import AppConfig, save_user_config
 from jarvis.core.cancellation import CancelledError, TurnContext
 from jarvis.core.events import EventBus, EventType
+from jarvis.core.latency import LatencyLedger
 from jarvis.core.state import JarvisState, StateMachine
 from jarvis.gui_agent.planner import is_gui_agent_intent
 from jarvis.gui_agent.task_manager import GUITaskManager
@@ -220,9 +222,12 @@ class JarvisOrchestrator:
 
         self._enable_audio_hw = enable_audio_hardware
         self.tts_muted: bool = bool(config.tts.muted)
+        self.latency = LatencyLedger()
+        self._latency_emitted_turn: int = -1
         self.player = AudioPlayer(
             on_level=lambda m: self._emit_audio_level(m, source="tts"),
             on_idle=self._on_playback_idle,
+            on_first_audio=self._on_tts_first_audio,
         )
         self.voiceprint = VoiceprintVerifier(
             model_path=config.audio.voiceprint_model_path,
@@ -233,6 +238,7 @@ class JarvisOrchestrator:
             self.asr,
             on_level=lambda m: self._emit_audio_level(m, source="mic"),
             on_transcript=lambda txt: self.submit_user_input(txt, speak_reply=True),
+            on_partial=lambda t, s: self.events.emit(EventType.PARTIAL_SPEECH, {"text": t, "stable": s}),
             on_barge_in=self.interrupt,
             on_speech_start=lambda: self.gui_agent.suspend_for_speech(),
             on_speech_end=lambda: self.gui_agent.finish_speech(),
@@ -247,6 +253,7 @@ class JarvisOrchestrator:
             wake_word_required=(config.gui_agent.startup_mode == "listen"),
             on_wake=lambda: self.sfx.play("wake_ping"),
             is_task_active_fn=lambda: self.gui_agent.is_task_active,
+            latency_ledger=self.latency,
         )
         self.gui_agent = GUITaskManager(
             config,
@@ -313,7 +320,24 @@ class JarvisOrchestrator:
             },
         )
 
+    def _on_tts_first_audio(self) -> None:
+        self.latency.mark_once("tts_first_audio")
+
+    def _emit_latency_log(self, turn_id: int | None = None) -> None:
+        if not self.latency.has_marks():
+            return
+        payload = self.latency.format_log_payload(turn=turn_id)
+        t_val = int(payload["turn"])
+        if t_val == self._latency_emitted_turn and t_val > 0:
+            return
+        self._latency_emitted_turn = t_val
+        self.events.log(json.dumps(payload, ensure_ascii=False), "INFO", turn_id=t_val or None)
+
     def _on_playback_idle(self) -> None:
+        self.recorder.notify_playback_ended()
+        if self.latency.has_marks():
+            self.latency.mark("playback_end")
+            self._emit_latency_log()
         if self.state_machine.state == JarvisState.SPEAKING:
             self.state_machine.transition(JarvisState.IDLE)
 
@@ -560,6 +584,7 @@ class JarvisOrchestrator:
     def _record_first_token(self, turn: TurnContext) -> None:
         if turn.turn_id not in self._turn_first_ms:
             self._turn_first_ms[turn.turn_id] = round(turn.elapsed_ms, 1)
+        self.latency.mark_once("llm_first")
 
     def set_listening(self, enabled: bool) -> bool:
         if enabled:
@@ -689,6 +714,7 @@ class JarvisOrchestrator:
             prev.cancel("superseded")
             self.player.stop()
 
+        self.latency.set_turn(turn_id)
         self.events.emit(EventType.USER_MESSAGE, {"text": cleaned}, turn_id=turn_id)
         self.memory.add_message(self.session.id, "user", cleaned)
 
@@ -807,6 +833,8 @@ class JarvisOrchestrator:
             payload,
             turn_id=turn.turn_id,
         )
+        if not self.player.is_playing and self.latency.has_marks():
+            self._emit_latency_log(turn.turn_id)
         if self.state_machine.state not in (JarvisState.SPEAKING, JarvisState.LISTENING):
             self.state_machine.transition(JarvisState.IDLE)
         return reply

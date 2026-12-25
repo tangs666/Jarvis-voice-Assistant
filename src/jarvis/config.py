@@ -62,6 +62,8 @@ class AudioConfig(BaseModel):
     channels: int = Field(default=1, ge=1, le=2)
     block_ms: int = Field(default=30, ge=10, le=100)
     vad_silence_ms: int = Field(default=850, ge=150, le=3000)
+    vad_endpoint_ms: int = Field(default=300, ge=150, le=1000)
+    vad_max_wait_ms: int = Field(default=850, ge=300, le=2000)
     vad_preroll_ms: int = Field(default=300, ge=0, le=1000)
     vad_min_speech_ms: int = Field(default=220, ge=40, le=2000)
     vad_energy_multiplier: float = Field(default=2.6, ge=1.2, le=10.0)
@@ -135,6 +137,7 @@ class UIConfig(BaseModel):
     global_hotkey: str = "Ctrl+Shift+J"
     orb_position: list[int] | None = None
     disable_system_notifications: bool = True
+    show_latency: bool = False
     max_log_lines: int = Field(default=250, ge=50, le=2000)
     telemetry_interval_ms: int = Field(default=1200, ge=500, le=10000)
 

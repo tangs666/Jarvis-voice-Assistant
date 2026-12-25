@@ -14,11 +14,16 @@ from dataclasses import dataclass
 import numpy as np
 
 from jarvis.audio.asr import ASREngine, is_noise_hallucination
+from jarvis.audio.endpointing import is_complete
 from jarvis.audio.vad import AdaptiveVAD, AudioAnalyzer, AudioFrameMetrics, SileroVAD, _find_silero_vad_model
 from jarvis.audio.voiceprint import VoiceprintVerifier
 from jarvis.config import AudioConfig
+from jarvis.core.latency import LatencyLedger
 
-_ECHO_FILLERS = frozenset({"吧", "啊", "嗯", "哦", "呢", "的", "了", "呵", "哈", "唔", "额"})
+_ECHO_FILLERS = frozenset(
+    {"吧", "啊", "嗯", "哦", "呢", "的", "了", "呵", "哈", "唔", "额", "好", "好的", "ok", "okay", "hi", "hithere", "host"}
+)
+_ALWAYS_BYPASS_ECHO_STOP = frozenset({"停", "暂停", "停一下", "停止", "取消", "stop", "wait", "pause", "cancel"})
 _REPEATED_STOP_RE = re.compile(r"^(?:停|听一听|停一下|别说|不要说|别念|安静|闭嘴|打住|暂停|停止|算了|stop)+[啊呀吧啦了]*$", re.IGNORECASE)
 
 
@@ -54,12 +59,22 @@ def _normalize_echo_text(text: str) -> str:
     return "".join(ch for ch in normalized if ch.isalnum())
 
 
-def is_tts_echo(text: str, reference: str, *, threshold: float = 0.80) -> bool:
+def is_tts_echo(
+    text: str,
+    reference: str,
+    *,
+    threshold: float = 0.80,
+    interrupt_keywords: list[str] | None = None,
+) -> bool:
     """Conservative transcript gate inspired by AnyDive's SpeechTurn echo check."""
     value = _normalize_echo_text(text)
-    reply = _normalize_echo_text(reference)
     if not value:
         return True
+    if value in _ALWAYS_BYPASS_ECHO_STOP:
+        return False
+    if interrupt_keywords and is_interrupt_only_command(text, interrupt_keywords):
+        return False
+    reply = _normalize_echo_text(reference)
     if not reply:
         return False
     if value in reply:
@@ -82,6 +97,7 @@ class AudioRecorder:
         *,
         on_level: Callable[[AudioFrameMetrics], None] | None = None,
         on_transcript: Callable[[str], None] | None = None,
+        on_partial: Callable[[str, bool], None] | None = None,
         on_barge_in: Callable[[str], None] | None = None,
         on_speech_start: Callable[[], None] | None = None,
         on_speech_end: Callable[[], None] | None = None,
@@ -98,11 +114,13 @@ class AudioRecorder:
         wake_window_seconds: float = 8.0,
         on_wake: Callable[[], None] | None = None,
         is_task_active_fn: Callable[[], bool] | None = None,
+        latency_ledger: LatencyLedger | None = None,
     ) -> None:
         self.config = config
         self.asr = asr
         self._on_level = on_level
         self._on_transcript = on_transcript
+        self._on_partial = on_partial
         self._on_barge_in = on_barge_in
         self._on_speech_start = on_speech_start
         self._on_speech_end = on_speech_end
@@ -120,6 +138,7 @@ class AudioRecorder:
         self._on_wake = on_wake
         self._awake_until: float = 0.0
         self._is_task_active_fn = is_task_active_fn
+        self._latency = latency_ledger
 
         self._analyzer = AudioAnalyzer(sample_rate=config.sample_rate, num_bands=32)
         self._vad_kind = "adaptive"
@@ -136,7 +155,11 @@ class AudioRecorder:
         self._playback_barge_confirmed = False
         self._task_speech_active = False
         self._last_speaking_end_ts = 0.0
+        self._echo_protect_until = 0.0
         self._last_barge_in_ts = 0.0
+        self._last_emitted_partial = ""
+        self._pending: list[np.ndarray] = []
+        self._pending_deadline = 0.0
         self._speaking_mic_floor = 0.012
         self._barge_loud_frames = 0
         self._ptt_active = False
@@ -152,7 +175,33 @@ class AudioRecorder:
         self._utterance_worker: threading.Thread | None = None
         self._utterance_dropped = 0
 
+    @staticmethod
+    def _effective_endpoint_ms(config: AudioConfig) -> int:
+        if "vad_endpoint_ms" in config.model_fields_set:
+            return int(config.vad_endpoint_ms)
+        if "vad_silence_ms" in config.model_fields_set and config.vad_silence_ms < config.vad_endpoint_ms:
+            return int(config.vad_silence_ms)
+        return int(getattr(config, "vad_endpoint_ms", config.vad_silence_ms))
+
+    def _asr_feed_partial(self, frame: np.ndarray, *, channel: str) -> str:
+        try:
+            return self.asr.feed_partial(frame, self.config.sample_rate, channel=channel)
+        except TypeError:
+            return self.asr.feed_partial(frame, self.config.sample_rate)
+
+    def _asr_reset_stream(self, channel: str = "utt") -> None:
+        try:
+            self.asr.reset_stream(channel=channel)
+        except TypeError:
+            self.asr.reset_stream()
+
+    def notify_playback_ended(self) -> None:
+        now = time.monotonic()
+        self._last_speaking_end_ts = now
+        self._echo_protect_until = now + 0.5
+
     def _build_vad(self, config: AudioConfig) -> AdaptiveVAD | SileroVAD:
+        endpoint_ms = self._effective_endpoint_ms(config)
         if getattr(config, "use_silero_vad", True) and config.sample_rate == 16000:
             silero_path = _find_silero_vad_model()
             if silero_path is not None:
@@ -162,7 +211,7 @@ class AudioRecorder:
                         sample_rate=config.sample_rate,
                         block_ms=config.block_ms,
                         threshold=getattr(config, "silero_vad_threshold", 0.52),
-                        silence_ms=config.vad_silence_ms,
+                        silence_ms=endpoint_ms,
                         preroll_ms=config.vad_preroll_ms,
                         min_speech_ms=config.vad_min_speech_ms,
                     )
@@ -174,7 +223,7 @@ class AudioRecorder:
         return AdaptiveVAD(
             sample_rate=config.sample_rate,
             block_ms=config.block_ms,
-            silence_ms=config.vad_silence_ms,
+            silence_ms=endpoint_ms,
             preroll_ms=config.vad_preroll_ms,
             min_speech_ms=config.vad_min_speech_ms,
             energy_multiplier=config.vad_energy_multiplier,
@@ -417,6 +466,10 @@ class AudioRecorder:
         self._generation += 1
         self._finish_task_speech()
         self._clear_playback_capture()
+        self._pending.clear()
+        self._pending_deadline = 0.0
+        self._last_emitted_partial = ""
+        self._asr_reset_stream(channel="all")
         self._vad.reset()
         while True:
             try:
@@ -441,19 +494,28 @@ class AudioRecorder:
 
     def update_config(self, config: AudioConfig) -> None:
         old_silence = self.config.vad_silence_ms
+        old_endpoint = getattr(self.config, "vad_endpoint_ms", old_silence)
+        old_max_wait = getattr(self.config, "vad_max_wait_ms", old_silence)
+        old_eff_endpoint = self._effective_endpoint_ms(self.config)
         old_min_speech = self.config.vad_min_speech_ms
         old_silero = getattr(self.config, "silero_vad_threshold", 0.52)
         old_use = getattr(self.config, "use_silero_vad", True)
         self.config = config
+        new_endpoint = getattr(config, "vad_endpoint_ms", config.vad_silence_ms)
+        new_max_wait = getattr(config, "vad_max_wait_ms", config.vad_silence_ms)
+        new_eff_endpoint = self._effective_endpoint_ms(config)
         if (
             old_silence != config.vad_silence_ms
+            or old_endpoint != new_endpoint
+            or old_max_wait != new_max_wait
+            or old_eff_endpoint != new_eff_endpoint
             or old_min_speech != config.vad_min_speech_ms
             or old_silero != getattr(config, "silero_vad_threshold", 0.52)
             or old_use != getattr(config, "use_silero_vad", True)
         ):
             self._vad = self._build_vad(config)
         elif isinstance(self._vad, AdaptiveVAD):
-            self._vad.silence_frames = max(1, config.vad_silence_ms // max(10, config.block_ms))
+            self._vad.silence_frames = max(1, new_eff_endpoint // max(10, config.block_ms))
             self._vad.preroll_frames = max(0, config.vad_preroll_ms // max(10, config.block_ms))
             self._vad.min_speech_frames = max(1, config.vad_min_speech_ms // max(10, config.block_ms))
             self._vad.energy_multiplier = config.vad_energy_multiplier
@@ -474,6 +536,7 @@ class AudioRecorder:
             text,
             self._playback_text(),
             threshold=getattr(self.config, "echo_similarity_threshold", 0.80),
+            interrupt_keywords=self.config.interrupt_keywords,
         )
 
     def _confirm_playback_barge(self, reason: str = "voice_barge_in") -> None:
@@ -481,7 +544,7 @@ class AudioRecorder:
             return
         self._playback_barge_confirmed = True
         self._last_barge_in_ts = time.monotonic()
-        self.asr.reset_stream()
+        self._asr_reset_stream(channel="probe")
         if self._on_barge_in:
             self._on_barge_in(reason)
         if self._on_status:
@@ -500,11 +563,39 @@ class AudioRecorder:
             if self._on_speech_end:
                 self._on_speech_end()
 
+    def _flush_pending(
+        self,
+        tail: np.ndarray | None,
+        *,
+        during_playback: bool = False,
+        barge_in_confirmed: bool = False,
+    ) -> None:
+        parts = list(self._pending)
+        if tail is not None and tail.size > 0:
+            parts.append(tail)
+        self._pending.clear()
+        self._pending_deadline = 0.0
+        self._last_emitted_partial = ""
+        self._asr_reset_stream(channel="utt")
+        self._finish_task_speech()
+        self._clear_playback_capture()
+        if not parts:
+            return
+        audio = parts[0] if len(parts) == 1 else np.concatenate(parts)
+        if self._latency is not None:
+            self._latency.mark("speech_endpoint")
+        self._dispatch_utterance(
+            audio,
+            from_ptt=False,
+            during_playback=during_playback,
+            barge_in_confirmed=barge_in_confirmed,
+        )
+
     def _handle_speaking_frame(self, frame: np.ndarray) -> bool:
         """Collect a possible interruption without treating speaker echo as a command."""
         partial = ""
         if self.asr.supports_streaming_partial:
-            partial = self.asr.feed_partial(frame, self.config.sample_rate)
+            partial = self._asr_feed_partial(frame, channel="probe")
             if partial and any(kw.lower() in partial.lower() for kw in self.config.interrupt_keywords):
                 self._playback_capture_active = True
                 self._confirm_playback_barge(f"voice_keyword:{partial}")
@@ -598,6 +689,8 @@ class AudioRecorder:
                 self._on_log(f"语音识别错误: {exc}", "WARN")
             text = ""
         asr_ms = round((time.perf_counter() - t0) * 1000.0)
+        if self._latency is not None:
+            self._latency.mark("asr_final")
         if generation is not None and generation != self._generation:
             return
 
@@ -607,7 +700,12 @@ class AudioRecorder:
             return
 
         interrupt_only = bool(text and is_interrupt_only_command(text, self.config.interrupt_keywords))
-        if during_playback and text:
+        in_echo_protect = (
+            not from_ptt
+            and self._echo_protect_until > 0.0
+            and time.monotonic() <= self._echo_protect_until
+        )
+        if (during_playback or in_echo_protect) and text:
             if (
                 getattr(self.config, "echo_suppression_enabled", True)
                 and not interrupt_only
@@ -616,7 +714,7 @@ class AudioRecorder:
                 if self._on_status:
                     self._on_status("已忽略扬声器回声，继续播报...")
                 return
-            if not barge_in_confirmed and not interrupt_only:
+            if during_playback and not barge_in_confirmed and not interrupt_only:
                 self._last_barge_in_ts = time.monotonic()
                 if self._on_barge_in:
                     self._on_barge_in(f"voice_confirmed:{text[:24]}")
@@ -726,7 +824,7 @@ class AudioRecorder:
 
         if self._playback_capture_active and not self._playback_barge_confirmed:
             if self.asr.supports_streaming_partial:
-                partial = self.asr.feed_partial(frame, self.config.sample_rate)
+                partial = self._asr_feed_partial(frame, channel="probe")
                 normalized = _normalize_echo_text(partial)
                 is_stop = partial and any(kw.lower() in partial.lower() for kw in self.config.interrupt_keywords)
                 if is_stop or (
@@ -738,7 +836,7 @@ class AudioRecorder:
 
         if self._was_speaking:
             self._was_speaking = False
-            self._last_speaking_end_ts = time.monotonic()
+            self.notify_playback_ended()
 
         if not self._playback_capture_active and (
             self._barge_loud_frames or self._barge_loud_buffer or self._barge_preroll
@@ -754,6 +852,12 @@ class AudioRecorder:
         utterance = self._vad.process_frame(frame)
         if self._vad.is_speaking and not self._was_in_speech:
             self._was_in_speech = True
+            if not self._pending:
+                self._asr_reset_stream(channel="utt")
+                self._last_emitted_partial = ""
+                if not self._playback_capture_active and self._latency is not None:
+                    self._latency.begin_turn()
+                    self._latency.mark("speech_start")
             if self._on_status:
                 self._on_status("🎙️ 正在聆听你的说话...")
             task_active = bool(self._is_task_active_fn and self._is_task_active_fn())
@@ -767,21 +871,40 @@ class AudioRecorder:
                 if self._on_speech_start:
                     self._on_speech_start()
 
+        if self._vad.is_speaking and not self._playback_capture_active and self.asr.supports_streaming_partial:
+            txt = self._asr_feed_partial(frame, channel="utt")
+            if txt and txt != self._last_emitted_partial:
+                self._last_emitted_partial = txt
+                if self._latency is not None:
+                    self._latency.mark_once("first_partial")
+                if self._on_partial:
+                    self._on_partial(txt, bool(getattr(self.asr, "last_partial_stable", False)))
+
         if utterance is not None and utterance.size > 0:
             self._was_in_speech = False
-            self._finish_task_speech()
             during_playback = self._playback_capture_active
             confirmed = self._playback_barge_confirmed
-            self._dispatch_utterance(
-                utterance,
-                from_ptt=False,
-                during_playback=during_playback,
-                barge_in_confirmed=confirmed,
+            hold = (
+                not during_playback
+                and bool(self._last_emitted_partial)
+                and not is_complete(self._last_emitted_partial)
             )
-            self._clear_playback_capture()
+            if hold:
+                self._pending.append(utterance)
+                max_wait_s = getattr(self.config, "vad_max_wait_ms", 850) / 1000.0
+                self._pending_deadline = time.monotonic() + max_wait_s
+            else:
+                self._flush_pending(
+                    utterance,
+                    during_playback=during_playback,
+                    barge_in_confirmed=confirmed,
+                )
         elif not self._vad.is_speaking:
             self._was_in_speech = False
-            self._finish_task_speech()
+            if self._pending and time.monotonic() >= self._pending_deadline:
+                self._flush_pending(None)
+            elif not self._pending:
+                self._finish_task_speech()
             if self._playback_capture_active:
                 self._clear_playback_capture()
 
@@ -790,5 +913,7 @@ class AudioRecorder:
             try:
                 frame = self._frame_queue.get(timeout=0.15)
             except queue.Empty:
+                if self._pending and not self._vad.is_speaking and time.monotonic() >= self._pending_deadline:
+                    self._flush_pending(None)
                 continue
             self._process_frame_once(frame)

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -156,14 +158,18 @@ class ASREngine(ABC):
     def supports_streaming_partial(self) -> bool:
         return False
 
+    @property
+    def last_partial_stable(self) -> bool:
+        return False
+
     @abstractmethod
     def transcribe(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
         """Transcribe mono float32 audio array into text."""
 
-    def feed_partial(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
+    def feed_partial(self, audio: np.ndarray, sample_rate: int = 16000, *, channel: str = "utt") -> str:
         return ""
 
-    def reset_stream(self) -> None:
+    def reset_stream(self, channel: str = "utt") -> None:
         return None
 
 
@@ -190,15 +196,33 @@ class SenseVoiceASR(ASREngine):
             debug=False,
         )
         self.last_emotion: str = ""
+        self._init_partial_state()
+
+    def _init_partial_state(self) -> None:
+        self._last_partial_text: str = ""
+        self._probe_partial_text: str = ""
+        self._partial_stable: bool = False
+        self._utt_buf: np.ndarray = np.empty(0, dtype=np.float32)
+        self._probe_buf: np.ndarray = np.empty(0, dtype=np.float32)
+        self._last_decode_ts: float = 0.0
+        self._probe_last_decode_ts: float = 0.0
+        self._interval: float = 0.30
+        self._min_partial_seconds: float = 1.2
+        self._lock = threading.Lock()
 
     @property
     def name(self) -> str:
         return "sense_voice"
 
-    def transcribe(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
-        pcm = np.asarray(audio, dtype=np.float32)
-        if pcm.size == 0:
-            return ""
+    @property
+    def supports_streaming_partial(self) -> bool:
+        return True
+
+    @property
+    def last_partial_stable(self) -> bool:
+        return self._partial_stable
+
+    def _decode(self, pcm: np.ndarray, sample_rate: int = 16000) -> str:
         stream = self._recognizer.create_stream()
         stream.accept_waveform(sample_rate, pcm)
         self._recognizer.decode_stream(stream)
@@ -207,6 +231,81 @@ class SenseVoiceASR(ASREngine):
         if emo:
             self.last_emotion = emo
         return normalize_jarvis_hotwords(raw)
+
+    def transcribe(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
+        pcm = np.asarray(audio, dtype=np.float32)
+        if pcm.size == 0:
+            return ""
+        # Blocking lock guarantees final transcription always takes priority over partial.
+        with self._lock:
+            return self._decode(pcm, sample_rate)
+
+    def feed_partial(self, audio: np.ndarray, sample_rate: int = 16000, *, channel: str = "utt") -> str:
+        chunk = np.asarray(audio, dtype=np.float32).reshape(-1)
+        is_probe = channel == "probe"
+        if chunk.size > 0:
+            max_samples = int(sample_rate * (8.0 if is_probe else 25.0))
+            buf = self._probe_buf if is_probe else self._utt_buf
+            buf = chunk.copy() if buf.size == 0 else np.concatenate([buf, chunk])
+            if buf.size > max_samples:
+                buf = buf[-max_samples:].copy()
+            if is_probe:
+                self._probe_buf = buf
+            else:
+                self._utt_buf = buf
+        else:
+            buf = self._probe_buf if is_probe else self._utt_buf
+
+        prev_text = self._probe_partial_text if is_probe else self._last_partial_text
+        if sample_rate <= 0 or (buf.size / float(sample_rate)) < self._min_partial_seconds:
+            return prev_text
+
+        now = time.perf_counter()
+        last_ts = self._probe_last_decode_ts if is_probe else self._last_decode_ts
+        if last_ts > 0.0 and (now - last_ts) < self._interval:
+            return prev_text
+
+        if not self._lock.acquire(blocking=False):
+            return prev_text
+        try:
+            t0 = time.perf_counter()
+            raw_text = self._decode(buf, sample_rate)
+            dt = time.perf_counter() - t0
+            if is_probe:
+                self._probe_last_decode_ts = now
+            else:
+                self._last_decode_ts = now
+            self._interval = 0.45 if dt > 0.20 else 0.30
+
+            text = (raw_text or "").strip()
+            cleaned = text.strip("。！？，,.!?、；;·…—- \t\r\n")
+            if len(cleaned) < 2 or is_noise_hallucination(text, self._language):
+                return prev_text
+
+            if is_probe:
+                self._probe_partial_text = text
+                return text
+
+            prev_clean = prev_text.strip().rstrip("。！？，,.!?、；;·…—- \t\r\n")
+            curr_clean = text.strip().rstrip("。！？，,.!?、；;·…—- \t\r\n")
+            self._partial_stable = bool(
+                prev_clean and (curr_clean.startswith(prev_clean) or prev_clean.startswith(curr_clean))
+            )
+            self._last_partial_text = text
+            return text
+        finally:
+            self._lock.release()
+
+    def reset_stream(self, channel: str = "utt") -> None:
+        if channel in ("utt", "all"):
+            self._utt_buf = np.empty(0, dtype=np.float32)
+            self._last_partial_text = ""
+            self._partial_stable = False
+            self._last_decode_ts = 0.0
+        if channel in ("probe", "all"):
+            self._probe_buf = np.empty(0, dtype=np.float32)
+            self._probe_partial_text = ""
+            self._probe_last_decode_ts = 0.0
 
 
 class FasterWhisperASR(ASREngine):
@@ -261,16 +360,19 @@ class VoskASR(ASREngine):
         res = json.loads(rec.FinalResult())
         return normalize_jarvis_hotwords(str(res.get("text", "")).replace(" ", ""))
 
-    def feed_partial(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
+    def feed_partial(self, audio: np.ndarray, sample_rate: int = 16000, *, channel: str = "utt") -> str:
         pcm16 = np.clip(audio * 32767.0, -32768, 32767).astype(np.int16).tobytes()
-        self._barge_rec.AcceptWaveform(pcm16)
-        partial = json.loads(self._barge_rec.PartialResult()).get("partial", "")
+        rec = self._barge_rec if channel == "probe" else self._rec
+        rec.AcceptWaveform(pcm16)
+        partial = json.loads(rec.PartialResult()).get("partial", "")
         return str(partial).replace(" ", "").strip()
 
-    def reset_stream(self) -> None:
+    def reset_stream(self, channel: str = "utt") -> None:
         try:
-            self._barge_rec.Reset()
-            self._rec.Reset()
+            if channel in ("probe", "all"):
+                self._barge_rec.Reset()
+            if channel in ("utt", "all"):
+                self._rec.Reset()
         except Exception:
             pass
 
