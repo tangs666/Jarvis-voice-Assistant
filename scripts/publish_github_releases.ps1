@@ -32,9 +32,12 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "[Git] Pushing main, feat/gui-agent-v7, and all tags (no force)..." -ForegroundColor Cyan
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 git push origin main
 git push origin feat/gui-agent-v7
 git push origin --tags
+$ErrorActionPreference = $prevEap
 
 $Releases = @(
   @{
@@ -99,8 +102,12 @@ $Releases = @(
 
 foreach ($r in $Releases) {
   Write-Host "`n[Release] Publishing $($r.Tag)..." -ForegroundColor Green
-  gh release view $r.Tag *> $null
-  if ($LASTEXITCODE -eq 0) {
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  $null = & gh release view $r.Tag 2>&1
+  $existsCode = $LASTEXITCODE
+  $ErrorActionPreference = $prevEap
+  if ($existsCode -eq 0) {
     gh release edit $r.Tag --title $r.Title --notes-file $r.Notes
     if ($r.Assets.Count -gt 0) {
       gh release upload $r.Tag @($r.Assets) --clobber
@@ -115,6 +122,9 @@ foreach ($r in $Releases) {
     }
     $argsList += $r.Assets
     & gh @argsList
+    if ($LASTEXITCODE -ne 0) {
+      throw "Failed to create release $($r.Tag) (exit code $LASTEXITCODE)"
+    }
   }
 }
 
