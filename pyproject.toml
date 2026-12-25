@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jarvis-voice-assistant"
-version = "6.3.1"
-description = "Candy (糖果) · J.A.R.V.I.S.-Style Mark XCIX v6.3.1 — Full-Duplex AI Voice Cockpit with Honest Focus Fallback, Clause-Resilient Control & Sky-Class OCR"
+version = "8.0.0"
+description = "Candy (糖果) · J.A.R.V.I.S.-Style Mark XCIX v8.0.0 — Full-Duplex AI Voice Cockpit, Five-Layer Desktop GUI Agent, 6-State WebGL Orb, Native Douyin Search & QQNT Visual Chat"
 readme = "README.md"
 license = { text = "Non-Commercial & Non-Competition License (No Commercial / No Competition Use)" }
 requires-python = ">=3.10"

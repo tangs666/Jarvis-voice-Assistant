@@ -13,7 +13,8 @@ from jarvis.os_control.windows import AppLauncher
 
 
 def test_version_is_630() -> None:
-    assert __version__ == "6.3.1"
+    parts = tuple(int(x) for x in __version__.split(".")[:3])
+    assert parts >= (6, 3, 1)
 
 
 def test_exact_user_screenshot_sentences() -> None:

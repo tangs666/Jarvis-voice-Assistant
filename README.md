@@ -11,17 +11,39 @@
 **简体中文** | [English](./README_EN.md) | [版本迭代日志 CHANGELOG](./CHANGELOG.md)
 
 [![Identity](https://img.shields.io/badge/Core_Name-糖果_Candy-ff6b9d?style=for-the-badge)](#核心特性--highlights)
-[![Version](https://img.shields.io/badge/Version-v5.6.1_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v8.0.0_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11+-00e5ff?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-WebGL2_GLSL_+_PyQt6-9370ff?style=for-the-badge)](#界面展示--visual-showcase)
 [![ASR](https://img.shields.io/badge/ASR-SenseVoiceSmall_INT8-00ff9d?style=for-the-badge)](#性能实测--benchmarks)
 [![TTS](https://img.shields.io/badge/TTS-Matcha_Vocos_22kHz-ff9f43?style=for-the-badge)](#性能实测--benchmarks)
 [![VAD](https://img.shields.io/badge/VAD-Silero_+_WeSpeaker-38bdf8?style=for-the-badge)](#核心特性--highlights)
 [![Search](https://img.shields.io/badge/AI_Browser-Keenable_Pro-10b981?style=for-the-badge)](https://keenable.ai)
-[![Tests](https://img.shields.io/badge/Tests-61_Passed-22c55e?style=for-the-badge)](#项目结构--project-structure)
+[![Tests](https://img.shields.io/badge/Tests-193_Passed-22c55e?style=for-the-badge)](#项目结构--project-structure)
 [![License](https://img.shields.io/badge/License-Non--Commercial_%26_No--Competition-red?style=for-the-badge)](./LICENSE)
 
 </div>
+
+---
+
+## v8.0.0 最新实测展示与演示视频 / Latest Showcase & Demo Video
+
+<p align="center">
+  <img src="./docs/assets/releases/v8.0.0_hero_showcase.png" alt="Candy Mark XCIX v8.0.0 Hero Showcase" width="100%" />
+</p>
+
+> 🎬 **完整演示视频**：[`docs/assets/releases/v8.0.0_demo.mp4`](./docs/assets/releases/v8.0.0_demo.mp4)（1280×720 H.264，约 0.65 MB）· **[前往 v8.0.0 Release 直接播放/下载](https://github.com/tangs666/Jarvis-voice-Assistant/releases/tag/v8.0.0)**
+
+| 资产驱动六态星云球（实时音频 RMS） | QQNT Electron 蓝底发送键真机实测（草稿→确认发送） |
+| :---: | :---: |
+| <img src="./docs/assets/releases/v7.7.0_orb_demo.gif" alt="Floating Orb Live Loop" width="320" /> | <img src="./docs/assets/releases/v8.0.0_qqnt_live.png" alt="QQNT Live Draft and Send" width="520" /> |
+
+<p align="center">
+  <img src="./docs/assets/releases/v7.9.0_douyin_live.png" alt="Native Douyin Desktop Search for vivo手机" width="90%" />
+  <br />
+  <sub>桌面版抖音原生启动并搜索「vivo手机」真机实测截图（已裁剪隐藏背景窗口与任务栏）</sub>
+</p>
+
+> 💡 **新版一键启动**：双击 `启动贾维斯_v2.bat`（完整主控台 + 六态悬浮球严格互斥，零遮挡）；双击 `启动贾维斯_v2_麦克风测试.bat` 可直接对麦克风说话测试光球实时脉动；旧版入口 `启动贾维斯.bat` 继续保留。
 
 ---
 
@@ -90,9 +112,16 @@ flowchart LR
 
 本项目严格遵循**零删除迭代原则**，每一个阶段均保留对应的 Git 标签（Tag）、源码与历史归档：
 
-| 版本 | 代号 | 核心里程碑 | 归档 / 标签 |
+| 版本 | 代号 | 核心里程碑 | 归档 / 标签 / 图文 |
 |---|---|---|---|
-| **v5.6.1** | **Candy XCIX** | 确立 **「糖果 (Candy)」** 为核心默认身份，新增根目录 `v1/`、非商禁赛协议、发布 12 个 GitHub Releases | `v5.6.1` |
+| **v8.0.0** | **Mark XCIX** | QQNT 无 UIA 子控件适配、蓝/绿发送键像素识别、三阶段安全选人、「我的手机」真机草稿→发送通过、**含演示视频** | [`v8.0.0`](./docs/releases/v8.0.0.md) |
+| v7.9.0 | Mark XCIX | 桌面抖音原生启动搜索「vivo手机」真机通过、白名单解析修复、陈旧确认防劫持、工作台↔悬浮球互斥 | [`v7.9.0`](./docs/releases/v7.9.0.md) |
+| v7.8.0 | Mark XCIX | 完整主控台回归（共享 Profile）、`<20ms` 瞬时打断、TTS 杂项/流式 `<think>` 净化、B站/抖音直连 | [`v7.8.0`](./docs/releases/v7.8.0.md) |
+| v7.7.0 | UI v2 | 资产驱动六态玻璃星云球（5,200 粒子）、真实麦克风 RMS、PyQt6/PySide6 DLL 冲突与 GBK 启动器修复 | [`v7.7.0`](./docs/releases/v7.7.0.md) |
+| v7.5.0 | Hardening | 严格 `.exe` 绝对路径启动、15s/20s 超时与被拦诊断、敏感框默认拦截、`focusd-island.exe` 共存与三套 UI 预览 | [`v7.5.0`](./docs/releases/v7.5.0.md) |
+| v7.0.0 | GUI Agent v7 | 五层解耦架构（`sensing`→`planner`→`executor`→`verifier`→`audit`）、三启动模式、硬性安全守卫 | [`v7.0.0`](./docs/releases/v7.0.0.md) |
+| v6.3.1 | Mark XCIX | 真实 Edge CDP 操控、Sky 级 WinRT 离线中文 OCR、零幻觉直连路由、多轮聊天草稿防误发 | [`v6.3.1`](./docs/releases/v6.3.1.md) |
+| v5.6.1 | Candy XCIX | 确立 **「糖果 (Candy)」** 为核心默认身份，新增根目录 `v1/`、非商禁赛协议、发布 12 个 GitHub Releases | `v5.6.1` |
 | v5.6.0 | Mark XCIX | 禁用 WebView2 缓存、中文输入法安全空格双模式、一键启动脚本、中英双语旗舰文档与展示图 | `v5.6.0` |
 | v5.5.0 | Mark XCIX | 物理空格键双模式（短按瞬时打断 / 长按 Push-to-Talk 松开即发）+ `/api/ptt/*` | `v5.5.0` |
 | v5.4.0 | Mark XCIX | Silero 神经 VAD、WeSpeaker 声纹锁定、TTS 乱码与 ASR 幻觉根治、Keenable Pro 联网修复 | `v5.4.0` |

@@ -11,17 +11,37 @@
 [简体中文](./README.md) | **English** | [CHANGELOG](./CHANGELOG.md)
 
 [![Identity](https://img.shields.io/badge/Core_Name-Candy_糖果-ff6b9d?style=for-the-badge)](#highlights)
-[![Version](https://img.shields.io/badge/Version-v5.6.1_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v8.0.0_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11+-00e5ff?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-WebGL2_GLSL_+_PyQt6-9370ff?style=for-the-badge)](#visual-showcase)
 [![ASR](https://img.shields.io/badge/ASR-SenseVoiceSmall_INT8-00ff9d?style=for-the-badge)](#benchmarks)
 [![TTS](https://img.shields.io/badge/TTS-Matcha_Vocos_22kHz-ff9f43?style=for-the-badge)](#benchmarks)
 [![VAD](https://img.shields.io/badge/VAD-Silero_+_WeSpeaker-38bdf8?style=for-the-badge)](#highlights)
 [![Search](https://img.shields.io/badge/AI_Browser-Keenable_Pro-10b981?style=for-the-badge)](https://keenable.ai)
-[![Tests](https://img.shields.io/badge/Tests-61_Passed-22c55e?style=for-the-badge)](#project-structure)
+[![Tests](https://img.shields.io/badge/Tests-193_Passed-22c55e?style=for-the-badge)](#project-structure)
 [![License](https://img.shields.io/badge/License-Non--Commercial_%26_No--Competition-red?style=for-the-badge)](./LICENSE)
 
 </div>
+
+---
+
+## Latest v8.0.0 Showcase & Demo Video
+
+<p align="center">
+  <img src="./docs/assets/releases/v8.0.0_hero_showcase.png" alt="Candy Mark XCIX v8.0.0 Hero Showcase" width="100%" />
+</p>
+
+> 🎬 **Full Demo Video**: [`docs/assets/releases/v8.0.0_demo.mp4`](./docs/assets/releases/v8.0.0_demo.mp4) (`1280×720` H.264, `0.65 MB`) · **[View / Download on v8.0.0 Release](https://github.com/tangs666/Jarvis-voice-Assistant/releases/tag/v8.0.0)**
+
+| Asset-Driven 6-State Nebula Orb (Live RMS) | Live QQNT Electron Draft → Confirmed Send |
+| :---: | :---: |
+| <img src="./docs/assets/releases/v7.7.0_orb_demo.gif" alt="Floating Orb Live Loop" width="320" /> | <img src="./docs/assets/releases/v8.0.0_qqnt_live.png" alt="QQNT Live Draft and Send" width="520" /> |
+
+<p align="center">
+  <img src="./docs/assets/releases/v7.9.0_douyin_live.png" alt="Native Douyin Desktop Search for vivo手机" width="90%" />
+</p>
+
+> Launchers: `启动贾维斯_v2.bat` (Full Dashboard + mutually-exclusive Floating Orb), `启动贾维斯_v2_麦克风测试.bat` (Live Mic RMS probe), `启动贾维斯.bat` (Legacy launcher preserved).
 
 ---
 
@@ -90,9 +110,16 @@ flowchart LR
 
 Every milestone is permanently preserved via Git tags and `legacy/` + `v2/` archives (nothing deleted):
 
-| Version | Codename | Highlights | Archive / Tag |
+| Version | Codename | Highlights | Archive / Tag / Notes |
 |---|---|---|---|
-| **v5.6.1** | **Candy XCIX** | Promoted **Candy (糖果)** to core default identity, explicit `v1/` archive, Non-Commercial & Non-Competition License, 12 GitHub Releases | `v5.6.1` |
+| **v8.0.0** | **Mark XCIX** | Electron QQNT zero-UIA support, blue/green Send pill detection, 3-stage contact selection, live-verified draft/send + **demo video** | [`v8.0.0`](./docs/releases/v8.0.0.md) |
+| v7.9.0 | Mark XCIX | Live-verified native Douyin desktop search, whitelist `Title (proc.exe)` fix, stale-confirm guard, Dashboard ↔ Orb mutual exclusion | [`v7.9.0`](./docs/releases/v7.9.0.md) |
+| v7.8.0 | Mark XCIX | Full Dashboard restoration (shared profile), `<20ms` speech interrupt, clean TTS sanitizer, deterministic Bilibili/Douyin routing | [`v7.8.0`](./docs/releases/v7.8.0.md) |
+| v7.7.0 | UI v2 | Approved asset-driven 6-state WebGL orb (5,200 particles), live mic RMS, PyQt6/PySide6 DLL & GBK launcher fixes | [`v7.7.0`](./docs/releases/v7.7.0.md) |
+| v7.5.0 | Hardening | Strict `.exe` launcher, 15s/20s timeouts, password default-deny, `focusd-island.exe` coexistence & 3 UI previews | [`v7.5.0`](./docs/releases/v7.5.0.md) |
+| v7.0.0 | GUI Agent v7 | 5-layer architecture (`sensing`→`planner`→`executor`→`verifier`→`audit`), 3 startup modes, safety guardrails | [`v7.0.0`](./docs/releases/v7.0.0.md) |
+| v6.3.1 | Mark XCIX | Real Edge CDP control, Sky-class offline WinRT OCR, zero-hallucination direct action router, safe chat drafts | [`v6.3.1`](./docs/releases/v6.3.1.md) |
+| v5.6.1 | Candy XCIX | Promoted **Candy (糖果)** to core default identity, explicit `v1/` archive, Non-Commercial & Non-Competition License, 12 GitHub Releases | `v5.6.1` |
 | v5.6.0 | Mark XCIX | No-store WebView2 middleware, IME-safe Spacebar PTT, one-click launcher, bilingual flagship docs & visuals | `v5.6.0` |
 | v5.5.0 | Mark XCIX | Physical Spacebar dual-action (short-tap interrupt / long-press PTT) + `/api/ptt/*` | `v5.5.0` |
 | v5.4.0 | Mark XCIX | Silero VAD, WeSpeaker Voiceprint Lock, TTS/ASR anti-garble overhaul, Keenable Pro search fix | `v5.4.0` |

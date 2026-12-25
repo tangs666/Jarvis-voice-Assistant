@@ -27,7 +27,7 @@ from jarvis.web_ui.server import JarvisWebServer
 
 
 def test_version_is_600() -> None:
-    assert __version__.startswith("6.")
+    assert tuple(int(x) for x in __version__.split(".")[:3]) >= (6, 0, 0)
 
 
 def test_resolve_browser_target() -> None:

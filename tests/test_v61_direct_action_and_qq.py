@@ -18,7 +18,7 @@ from jarvis.tools.registry import ToolRegistry
 
 
 def test_version_is_610() -> None:
-    assert __version__.startswith("6.")
+    assert tuple(int(x) for x in __version__.split(".")[:3]) >= (6, 1, 0)
 
 
 def test_app_launcher_never_indexes_uninstaller_and_resolves_real_apps() -> None:

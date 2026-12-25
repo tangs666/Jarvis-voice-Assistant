@@ -5,6 +5,44 @@ All notable iterations of **J.A.R.V.I.S. Voice Assistant** are permanently prese
 
 ---
 
+## [v8.0.0] — QQNT Visual Chat Automation, Demo Video & Full Verified Release (2026-12-25)
+- **配图与演示视频**：详见 [`docs/releases/v8.0.0.md`](./docs/releases/v8.0.0.md) 与 [`docs/assets/releases/v8.0.0_demo.mp4`](./docs/assets/releases/v8.0.0_demo.mp4)。
+- **攻克 Electron QQNT 无 UIA 子控件难题**：新增排除 14px 窗口边框的蓝/绿圆角「发送」键像素检测（`_detect_send_button_pill`）、校准头部标题裁剪区（`y ∈ [48, 145]`）与粘贴校验带（`iy-190 .. iy+95`）。
+- **无 UIA 三阶段安全选人**：Stage 0 标题复用 → Stage 1 侧边栏 OCR 点击 → Stage 2 顶部「搜索」框粘贴 + 下拉 OCR 点击（多结果歧义必停，绝不盲按回车）。
+- **全链路核验**：`scripts/check_secrets.py` 0 风险，`pytest -q` → **`193 passed in 95.95s`**；QQNT「我的手机」当前会话仅输入/清空、选中并确认发送 `你真帅` 双项真机通过。
+
+## [v7.9.0] — Native Douyin Search, Whitelist Fix & Dashboard/Orb Mutual Exclusion (2026-12-25)
+- **配图与说明**：[`docs/releases/v7.9.0.md`](./docs/releases/v7.9.0.md)。
+- **桌面抖音原生搜索「vivo手机」真机跑通**：扩展 `_VIDEO_SEARCH_RE` / `_OPEN_STANDALONE_APP_RE` 并上移应用启动优先级；`VideoAdapter.open_and_search()` 优先启动 `douyin.exe` 定位搜索框剪贴板粘贴并回车。
+- **白名单与陈旧确认修复**：`AppWhitelistGuard.is_allowed()` 支持解析 `"标题 (进程名.exe)"`；新增 `is_pending_confirm_reply()` / `clear_stale_confirm()` 防止普通对话被陈旧确认劫持。
+- **当前聊天页面路由与工作台↔悬浮球互斥**：新增 `_CHAT_CURRENT_WINDOW_RE` 与 `_find_input_via_uia` 顶部 45% 过滤；大面板显示时自动隐藏悬浮球，关闭/最小化或点击 **「◎ 悬浮球」** 切回球。
+
+## [v7.8.0] — Full Dashboard Restoration, `<20ms` Interrupt & Clean TTS (2026-12-25)
+- **配图与说明**：[`docs/releases/v7.8.0.md`](./docs/releases/v7.8.0.md)。
+- **完整主控台回归**：新增 `DashboardWindow` 共享同一 `QWebEngineProfile`，修复 `quit_app()` 干净退出。
+- **瞬时打断与输入修复**：修复 `submit_text()` 静默丢弃 bug，新增 `_speech_epoch` / `_speech_tasks` 取消机制，实现 `<20ms` 即时打断。
+- **TTS 杂项净化**：剥离流式 `<think>`、蛇形工具名（`browser_open`）、YAML/JSON、URL 与路径；B站/抖音确定性直连并支持进程别名校验（`185 passed`）。
+
+## [v7.7.0] — Asset-Driven 6-State Nebula Orb & Live Mic RMS (2026-12-25)
+- **配图与动图**：[`docs/releases/v7.7.0.md`](./docs/releases/v7.7.0.md)。
+- **三层透明 PySide6 + WebGL 悬浮球（验收通过）**：`orb-asset.png` + 单一 WebGL 上下文 + `5,200` 高斯粒子 + 2x 超采样，支持六态切换、低配模式与 Canvas2D 降级。
+- **Stage 6 真实麦克风 RMS 与 TTS 音量包络**：新增 `mic_probe.py` 与 `--mic-test`（`启动贾维斯_v2_麦克风测试.bat`）。
+- **Windows 稳定性根治**：修复 PyQt6/PySide6 DLL 冲突、GBK+CRLF 启动器闪退、高 DPI 停靠偏移与置顶退让（`178 passed`）。
+
+## [v7.5.0] — Live Hardening, Strict Launcher & Overlay Coexistence (2026-12-24)
+- **配图与说明**：[`docs/releases/v7.5.0.md`](./docs/releases/v7.5.0.md)。
+- 严格 `.exe` 绝对路径启动（消除 Microsoft Store 弹窗）、15s 强制超时截图与 20s 网页空白诊断（「页面慢」vs「页面被拦」）、密码框默认拦截、管理员权限友好提示、`focusd-island.exe` 灵动岛共存及三套 1440×900 静态 UI 方向预览。
+
+## [v7.0.0] — Five-Layer Desktop GUI Agent Architecture (2026-12-24)
+- **配图与说明**：[`docs/releases/v7.0.0.md`](./docs/releases/v7.0.0.md)。
+- 重构五层解耦桌面 GUI Agent（`sensing` → `planner` → `executor` → `verifier` → `audit`），统一 `execute(action)` 入口、双模浏览器、5 款聊天软件统一草稿、短视频像素差翻页、三种启动模式（`manual` 默认 / `listen` / `resident`）与硬性安全守卫。
+
+## [v6.3.1] — Desktop & Real Edge Browser Control (2026-12-24)
+- **配图与说明**：[`docs/releases/v6.3.1.md`](./docs/releases/v6.3.1.md)。
+- 新增 `EdgeCDPController` 本机 Edge 直控、Windows 11 原生离线 WinRT 中文 OCR（`sky_context.py`）、`parse_direct_action()` 零幻觉直连路由与多轮聊天草稿防误发守卫。
+
+---
+
 ## [v5.6.1] — Candy (糖果) Core Identity, License Protection, Explicit `v1/` Archive & GitHub Releases (2026-12-23)
 **中文**
 - **确立核心身份「糖果（Candy）」**：将默认人设 `persona` 切换为 `candy`（放在 `BUILTIN_PERSONAS` 首位，`badge="核心"`），同步更新 WebGL2 / PyQt6 顶部品牌、消息气泡、启动器、展示图及双语文档；「贾维斯式」仅代表全息交互风格与架构。

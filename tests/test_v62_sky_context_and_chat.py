@@ -25,7 +25,7 @@ from jarvis.tools.registry import ToolRegistry
 
 
 def test_version_is_620() -> None:
-    assert __version__.startswith("6.")
+    assert tuple(int(x) for x in __version__.split(".")[:3]) >= (6, 2, 0)
 
 
 def test_sky_ocr_chat_context_parser_and_text_matcher() -> None:
