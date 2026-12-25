@@ -192,6 +192,7 @@ class GUITaskManager:
         self._progress_reply_holding = False
         self._progress_reply_saw_playing = False
         self._progress_reply_start_deadline = 0.0
+        self._progress_reply_start_timeout_s = 2.8
         self.input_ledger = getattr(self.executor, "input_ledger", None)
 
     def update_config(self, config: AppConfig, llm: LLMProvider | None = None) -> None:
@@ -431,7 +432,7 @@ class GUITaskManager:
                     if self._is_playing_fn is not None:
                         self._progress_reply_holding = True
                         self._progress_reply_saw_playing = False
-                        self._progress_reply_start_deadline = time.monotonic() + 0.45
+                        self._progress_reply_start_deadline = time.monotonic() + self._progress_reply_start_timeout_s
                         self._speech_active = True
                         self._speech_hold_until = float("inf")
                         self._speech_hold_started_at = 0.0

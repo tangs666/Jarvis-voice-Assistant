@@ -657,3 +657,46 @@ async def test_progress_query_keeps_hold_until_playback_ends(tmp_path: Path) -> 
     tm.notify_reply_playback_ended()
     await asyncio.wait_for(waiter, timeout=1.0)
     tm._running_flag = False
+
+
+async def test_progress_query_keeps_hold_when_tts_starts_after_1s(tmp_path: Path) -> None:
+    from jarvis.core.state import JarvisState
+
+    playing = {"active": False}
+    sm = StateMachine()
+    cfg = AppConfig()
+    cfg.gui_agent.log_dir = str(tmp_path / "logs")
+    cfg.gui_agent.screenshot_dir = str(tmp_path / "shots")
+    tm = GUITaskManager(
+        cfg,
+        events=EventBus(),
+        state_machine=sm,
+        desktop=MagicMock(),
+        sensor=MagicMock(),
+        browser_cdp=MagicMock(),
+        speak_fn=lambda _text: None,
+        is_playing_fn=lambda: playing["active"] or sm.state == JarvisState.SPEAKING,
+    )
+    assert 2.5 <= tm._progress_reply_start_timeout_s <= 3.0
+    tm._running_flag = True
+    tm._active_task = TaskRecord(goal="测试延迟开播", status=TaskStatus.RUNNING, completed_steps=1, total_steps=3)
+    tm._remaining_steps = [GUIAction(action=ActionType.SPEAK, text="下一步")]
+
+    await tm.handle_user_input("到哪了")
+    waiter = asyncio.create_task(tm._wait_for_speech_hold())
+
+    # Before 1s: TTS has not started yet, hold MUST remain active
+    await asyncio.sleep(0.8)
+    assert not waiter.done(), "Hold dropped before delayed TTS started"
+
+    # At 1.0s: TTS enters SPEAKING state (even while player.is_playing is still False)
+    await asyncio.sleep(0.2)
+    sm.transition(JarvisState.SPEAKING, "进度播报中")
+    await asyncio.sleep(0.2)
+    assert not waiter.done(), "Hold must stay active while state_machine is SPEAKING"
+
+    # Playback ends -> hold releases
+    sm.transition(JarvisState.IDLE)
+    tm.notify_reply_playback_ended()
+    await asyncio.wait_for(waiter, timeout=1.0)
+    tm._running_flag = False

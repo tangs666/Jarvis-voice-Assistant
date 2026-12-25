@@ -264,7 +264,7 @@ class JarvisOrchestrator:
             launcher=self.launcher,
             browser_cdp=self.browser_cdp,
             speak_fn=self._speak_async_fire_and_forget,
-            is_playing_fn=lambda: self.player.is_playing,
+            is_playing_fn=lambda: self.player.is_playing or self.state_machine.state == JarvisState.SPEAKING,
         )
 
         self._pending_images_b64: list[str] = []
