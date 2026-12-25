@@ -113,6 +113,18 @@ class JarvisV2UIManager:
         else:
             self.console.position_beside_orb(self.orb.pos(), self.orb.width())
             self.console.show()
+            try:
+                from jarvis.gui_agent.overlay_coexist import apply_non_competing_zorder, scan_topmost_overlays
+
+                found = scan_topmost_overlays(list(self.config.gui_agent.known_conflict_overlays) or None)
+                conflict_hwnds = [o.hwnd for o in found if o.is_known_conflict and o.is_topmost]
+                apply_non_competing_zorder(
+                    int(self.console.winId()),
+                    conflict_hwnds=conflict_hwnds,
+                    coexist_mode=self.config.gui_agent.coexist_overlay_mode,
+                )
+            except Exception:
+                pass
 
     def _on_send_command(self, text: str) -> None:
         if self.orchestrator is not None:
@@ -328,6 +340,11 @@ def run_pyside6_ui(*, mic_test: bool = False) -> int:
     ui = JarvisV2UIManager(config, orchestrator.events, orchestrator=orchestrator, show_on_init=True)
     if mic_test:
         ui.set_mic_test_mode(True)
+    pos = ui.orb.pos()
+    print(
+        f"[Jarvis UI v2] 悬浮球已就绪，位置: ({pos.x()}, {pos.y()}) — 请看屏幕右侧，单击倾听 / 双击展开指令台。",
+        flush=True,
+    )
     hotkey_thread = Win32GlobalHotkeyThread(on_warning=lambda msg: orchestrator.events.log(msg, "WARN"))
     hotkey_thread.add(config.gui_agent.emergency_stop_hotkey, lambda: orchestrator.gui_agent.pause("已暂停"))
     if config.gui_agent.toggle_ui_hotkey:

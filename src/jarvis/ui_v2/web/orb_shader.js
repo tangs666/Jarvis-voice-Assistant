@@ -265,13 +265,12 @@
       float edgeY = smoothstep(0.04, 0.155, assetUv.y) * smoothstep(1.00, 0.935, assetUv.y);
       a *= edgeX * edgeY;
 
-      // Suppress faint flat-dark border haze while preserving 100% of sphere, ring & right tail
+      // Suppress faint flat dark-navy background smudge baked into asset strictly OUTSIDE the sphere (dist > 1.02)
+      // Sphere interior luminance, ripples, and particles remain 100% untouched!
       float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      float tailKeep = smoothstep(0.55, 0.85, assetUv.x);
-      float ringKeep = smoothstep(1.0, 0.65, abs(dist - 1.15));
-      float fadeMask = max(smoothstep(1.08, 0.88, dist), max(tailKeep * 0.95, ringKeep * 0.85));
-      a *= mix(smoothstep(0.02, 0.10, lum), 1.0, smoothstep(1.02, 0.90, dist));
-      a *= mix(0.85, 1.0, fadeMask);
+      float outerZone = smoothstep(0.99, 1.08, dist);
+      float outerAlpha = smoothstep(0.05, 0.22, lum);
+      a *= mix(1.0, outerAlpha, outerZone);
 
       // 3) Subtle core pulse glow (#BFE9FF, radius ~18% of sphere diameter = 0.36R, intensity 0.06-0.16!)
       float coreGlow = exp(-pow(dist / 0.24, 1.85)) * uCorePulse * (1.0 - smoothstep(0.28, 0.44, dist));

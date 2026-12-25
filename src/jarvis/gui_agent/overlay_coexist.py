@@ -32,6 +32,7 @@ _SWP_NOMOVE = 0x0002
 _SWP_NOACTIVATE = 0x0010
 _SWP_FRAMECHANGED = 0x0020
 _HWND_TOP = 0
+_HWND_TOPMOST = -1
 _HWND_NOTOPMOST = -2
 _SW_HIDE = 0
 _SW_SHOWNOACTIVATE = 4
@@ -302,14 +303,20 @@ def apply_non_competing_zorder(
 
         flags = _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE | _SWP_FRAMECHANGED
         if coexist_mode:
-            valid_conflicts = [int(ch) for ch in (conflict_hwnds or []) if int(ch) and int(ch) != h and user32.IsWindow(int(ch))]
+            valid_conflicts = []
+            for ch in (conflict_hwnds or []):
+                ci = int(ch)
+                if ci and ci != h and user32.IsWindow(ci):
+                    c_ex = int(user32.GetWindowLongW(ci, _GWL_EXSTYLE))
+                    if c_ex & _WS_EX_TOPMOST:
+                        valid_conflicts.append(ci)
             if valid_conflicts:
-                # Place directly below the lowest conflict overlay (never above fly-island.exe!)
+                # Place directly below the lowest topmost conflict overlay (stays ABOVE normal apps, BELOW fly-island!)
                 insert_after = valid_conflicts[-1]
                 return bool(user32.SetWindowPos(h, insert_after, 0, 0, 0, 0, flags))
-            # No conflict HWND supplied -> stay non-topmost / top of normal band without activating
-            return bool(user32.SetWindowPos(h, _HWND_NOTOPMOST, 0, 0, 0, 0, flags))
-        return bool(user32.SetWindowPos(h, _HWND_TOP, 0, 0, 0, 0, flags))
+            # No topmost conflict HWND -> stay topmost without stealing focus
+            return bool(user32.SetWindowPos(h, _HWND_TOPMOST, 0, 0, 0, 0, flags))
+        return bool(user32.SetWindowPos(h, _HWND_TOPMOST, 0, 0, 0, 0, flags))
     except Exception:
         return False
 

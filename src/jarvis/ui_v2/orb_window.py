@@ -67,9 +67,11 @@ class OrbWindow(QWidget):
         self._click_timer.setInterval(220)
         self._click_timer.timeout.connect(self._handle_single_click)
 
-        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
-        if not self._coexist_mode:
-            flags |= Qt.WindowType.WindowStaysOnTopHint
+        flags = (
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
         self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
@@ -95,8 +97,7 @@ class OrbWindow(QWidget):
         self.web_view.load(QUrl.fromLocalFile(str(_ORB_HTML_PATH)))
         layout.addWidget(self.web_view)
 
-        # Restrict mouse hit-testing strictly to sphere body + bottom status strip so corners pass through
-        self._apply_click_through_mask()
+        # Keep native DWM per-pixel alpha transparency so the full glowing orb & right galaxy tail never clip!
 
     @property
     def is_edge_docked(self) -> bool:
@@ -115,10 +116,21 @@ class OrbWindow(QWidget):
             screen = QApplication.primaryScreen()
             if screen is not None:
                 geo = screen.geometry()
+                dpr = max(1.0, float(screen.devicePixelRatio()))
+                # Scale physical Win32 overlay rects into Qt logical coordinates before collision check!
+                logical_rects = [
+                    (
+                        int(o.rect[0] / dpr),
+                        int(o.rect[1] / dpr),
+                        int(o.rect[2] / dpr),
+                        int(o.rect[3] / dpr),
+                    )
+                    for o in overlays
+                ]
                 x, y, _slot = compute_safe_dock_position(
                     (geo.left(), geo.top(), geo.right(), geo.bottom()),
                     (self.width(), self.height()),
-                    overlays,
+                    logical_rects,
                     saved_pos=self._saved_pos,
                     coexist_mode=self._coexist_mode,
                 )
@@ -126,9 +138,9 @@ class OrbWindow(QWidget):
         self.yield_zorder(overlays)
 
     def yield_zorder(self, overlays: list | None = None) -> None:
-        """Yield z-order below known conflict overlays (e.g. focusd-island.exe) to prevent flickering."""
+        """Yield z-order below known topmost conflict overlays (e.g. focusd-island.exe) while staying above normal apps."""
         found = overlays if overlays is not None else scan_topmost_overlays(self._known_conflict_overlays or None)
-        conflict_hwnds = [o.hwnd for o in found if o.is_known_conflict]
+        conflict_hwnds = [o.hwnd for o in found if o.is_known_conflict and o.is_topmost]
         apply_non_competing_zorder(
             int(self.winId()),
             conflict_hwnds=conflict_hwnds,
