@@ -1,19 +1,18 @@
 @echo off
 setlocal
-chcp 65001 >nul
 cd /d "%~dp0"
-title Jarvis v2 æ‚¬æµ®çƒ + æŒ‡ä»¤å°
-echo [Jarvis UI v2] æ­£åœ¨å¯åŠ¨ä¸‰å±‚é€æ˜æ‚¬æµ®çƒ + æŒ‡ä»¤å°...
-echo æç¤ºï¼šå•å‡»æ‚¬æµ®çƒåˆ‡å€¾å¬ï¼ŒåŒå‡»æ‚¬æµ®çƒå±•å¼€æŒ‡ä»¤å°ï¼Œé•¿æŒ‰500msæˆ–æŒ‰ Ctrl+Alt+Q æ€¥åœã€‚
+title Jarvis v2 Ğü¸¡Çò + Ö¸ÁîÌ¨
+echo [Jarvis UI v2] ÕıÔÚÆô¶¯Èı²ãÍ¸Ã÷Ğü¸¡Çò + Ö¸ÁîÌ¨...
+echo ÌáÊ¾£ºµ¥»÷Ğü¸¡ÇòÇĞÇãÌı£¬Ë«»÷Ğü¸¡ÇòÕ¹¿ªÖ¸ÁîÌ¨£¬³¤°´500ms»ò°´ Ctrl+Alt+Q ¼±Í£¡£
 echo.
 if not exist ".venv\Scripts\python.exe" (
-    echo [é”™è¯¯] æœªæ‰¾åˆ°è™šæ‹Ÿç¯å¢ƒ .venv\Scripts\python.exe
+    echo [´íÎó] Î´ÕÒµ½ĞéÄâ»·¾³ .venv\Scripts\python.exe
     pause
     exit /b 1
 )
-".venv\Scripts\python.exe" jarvis_gui.py --v2 %*
+".venv\Scripts\python.exe" -u jarvis_gui.py --v2 %*
 if errorlevel 1 (
     echo.
-    echo [æç¤º] ç¨‹åºå¼‚å¸¸é€€å‡ºï¼Œè¯·æŸ¥çœ‹ä¸Šæ–¹æŠ¥é”™ä¿¡æ¯ã€‚
+    echo [ÌáÊ¾] ³ÌĞòÒì³£ÍË³ö£¬Çë²é¿´ÉÏ·½±¨´íĞÅÏ¢¡£
     pause
 )
