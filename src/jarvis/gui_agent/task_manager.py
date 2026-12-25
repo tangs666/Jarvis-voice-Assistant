@@ -35,7 +35,7 @@ from jarvis.gui_agent.safety import (
     MouseTakeoverMonitor,
 )
 from jarvis.gui_agent.speculative import SpeculativeAction, SpeculativeExecutor, SpeculativeOutcome
-from jarvis.gui_agent.visual_stream import VisualStreamSampler
+from jarvis.gui_agent.visual_stream import VisualStreamSampler, probes_for_action
 from jarvis.gui_agent.sensing import ScreenSensor
 from jarvis.gui_agent.verifier import ActionVerifier
 from jarvis.gui_agent.window_avoidance import SelfWindowAvoidanceController
@@ -93,6 +93,7 @@ class GUITaskManager:
         browser_cdp: EdgeCDPController | None = None,
         speak_fn: Callable[[str], Any] | None = None,
         is_playing_fn: Callable[[], bool] | None = None,
+        asr_decode_ms_fn: Callable[[], float] | None = None,
         sensor: ScreenSensor | None = None,
         executor: ActionExecutor | None = None,
         planner: ActionPlanner | None = None,
@@ -202,12 +203,20 @@ class GUITaskManager:
             g,
             execute_fn=self._execute_speculative_prep,
             on_log=lambda msg, lvl: events.log(msg, lvl),
+            decode_ms_fn=asr_decode_ms_fn,
         )
         self.visual_stream = VisualStreamSampler(
             g,
             capture_fn=self._capture_visual_stream_frame,
             get_focus_key_fn=self._current_focus_key,
             check_sensitive_fn=lambda: bool(self.sensor.check_sensitive_block()[0]),
+            on_changed_blocks=self._on_visual_blocks_changed,
+        )
+
+    def _on_visual_blocks_changed(self, blocks: list[tuple[int, int]], frame: Any) -> None:
+        self.events.log(
+            f"持续看屏检测到画面变化：{len(blocks)} 块 (mean_diff={frame.mean_diff:.1f})",
+            "INFO",
         )
 
     def _capture_visual_stream_frame(self):
@@ -285,6 +294,21 @@ class GUITaskManager:
                     return found
         return None
 
+    def _snapshot_app_windows(self, query: str) -> dict[int, str] | None:
+        """Return {hwnd: title} for matching windows, or None if unavailable."""
+        try:
+            wins = self.desktop.find_windows(query)
+        except Exception:
+            return None
+        if not isinstance(wins, list):
+            return None
+        snap: dict[int, str] = {}
+        for w in wins:
+            hwnd = int(getattr(w, "hwnd", 0) or 0)
+            if hwnd:
+                snap[hwnd] = str(getattr(w, "title", "") or "")
+        return snap
+
     def _execute_speculative_prep(self, action: SpeculativeAction) -> Callable[[], Any] | None:
         """Execute only safe, reversible preparation and return an undo callback."""
         if self.emergency_stop.is_stopped:
@@ -293,6 +317,8 @@ class GUITaskManager:
             prev_win = self.sensor.get_active_window_meta()
         except Exception:
             prev_win = None
+        prev_hwnd = int(getattr(prev_win, "hwnd", 0) or 0) if prev_win is not None else 0
+        prev_proc = str(getattr(prev_win, "process", "") or "").strip().lower() if prev_win is not None else ""
         prev_title = str(getattr(prev_win, "title", "") or "") if prev_win is not None else ""
 
         def _restore_focus() -> bool:
@@ -304,11 +330,26 @@ class GUITaskManager:
         if action.kind == "open_app":
             if not self.whitelist.is_allowed(action.target):
                 return None
+            before_wins = self._snapshot_app_windows(action.target)
             ok, _ = self.launcher.launch(action.target)
             if not ok:
                 return None
 
             def _undo_open_app() -> bool:
+                if before_wins is not None:
+                    after_wins = self._snapshot_app_windows(action.target) or {}
+                    new_entries = [(h, t) for h, t in after_wins.items() if h not in before_wins]
+                    if not new_entries:
+                        # Never close a pre-existing user window; only restore original focus.
+                        _restore_focus()
+                        return True
+                    for _new_hwnd, new_title in new_entries:
+                        close_target = new_title or action.target
+                        closed, _ = self.desktop.window_action("close", target=close_target)
+                        if not closed:
+                            return False
+                    _restore_focus()
+                    return True
                 closed, _ = self.desktop.window_action("close", target=action.target)
                 if not closed:
                     return False
@@ -325,12 +366,29 @@ class GUITaskManager:
             )
             if exe is None:
                 return None
+            browser_proc = exe.name.lower()
+            browser_stem = browser_proc.removesuffix(".exe")
             try:
                 subprocess.Popen([str(exe), action.target])
             except Exception:
                 return None
 
             def _undo_open_url() -> bool:
+                try:
+                    cur_win = self.sensor.get_active_window_meta()
+                except Exception:
+                    cur_win = None
+                cur_hwnd = int(getattr(cur_win, "hwnd", 0) or 0) if cur_win is not None else 0
+                cur_proc = str(getattr(cur_win, "process", "") or "").strip().lower() if cur_win is not None else ""
+                is_browser_fg = bool(
+                    cur_proc
+                    and (cur_proc == browser_proc or browser_stem in cur_proc)
+                    and (cur_hwnd != prev_hwnd or prev_proc == browser_proc)
+                )
+                if not is_browser_fg:
+                    self.events.log("撤销预打开网页时前台非目标浏览器，已跳过 Ctrl+W 仅恢复原焦点。", "WARN")
+                    _restore_focus()
+                    return True
                 closed, _ = self.desktop.send_hotkey("ctrl+w")
                 if not closed:
                     return False
@@ -404,6 +462,7 @@ class GUITaskManager:
         return len(self._queue)
 
     def _on_emergency_stop(self, reason: str) -> None:
+        self.visual_stream.invalidate("emergency_stop")
         if self._active_token is not None:
             self._active_token.cancel(reason or "已暂停")
         self.mouse_monitor.stop()
@@ -421,6 +480,8 @@ class GUITaskManager:
         """Soft-pause the next action while keeping the running task redirectable."""
         if not self._running_flag:
             return
+        self.visual_stream.pause("speech_hold")
+        self.visual_stream.invalidate("speech_start")
         with self._state_lock:
             if not self._speech_active:
                 self._speech_hold_started_at = time.monotonic()
@@ -435,6 +496,7 @@ class GUITaskManager:
                 return
             self._speech_active = False
             self._speech_hold_until = time.monotonic() + 0.35
+        self.visual_stream.resume()
 
     def _clear_speech_hold(self) -> None:
         with self._state_lock:
@@ -445,6 +507,7 @@ class GUITaskManager:
             self._progress_reply_holding = False
             self._progress_reply_saw_playing = False
             self._progress_reply_start_deadline = 0.0
+        self.visual_stream.resume()
 
     def notify_reply_playback_ended(self) -> None:
         """Release the progress-reply hold once TTS playback finishes."""
@@ -456,6 +519,7 @@ class GUITaskManager:
             self._progress_reply_start_deadline = 0.0
             self._speech_active = False
             self._speech_hold_until = time.monotonic() + 0.35
+        self.visual_stream.resume()
 
     async def _wait_for_speech_hold(self) -> None:
         while self._running_flag:
@@ -472,6 +536,7 @@ class GUITaskManager:
                         self._progress_reply_start_deadline = 0.0
                         self._speech_active = False
                         self._speech_hold_until = time.monotonic() + 0.35
+                        self.visual_stream.resume()
                         delay = 0.35
                     else:
                         delay = 0.05
@@ -521,6 +586,7 @@ class GUITaskManager:
         return "；".join(parts)
 
     def pause(self, reason: str = "已暂停") -> dict[str, Any]:
+        self.visual_stream.invalidate("pause")
         self._clear_speech_hold()
         self.emergency_stop.trigger(reason)
         return self.status()
@@ -592,6 +658,7 @@ class GUITaskManager:
                         self._speech_active = True
                         self._speech_hold_until = float("inf")
                         self._speech_hold_started_at = 0.0
+                        self.visual_stream.pause("progress_reply")
                     else:
                         self._speech_active = False
                         self._speech_hold_until = max(self._speech_hold_until, time.monotonic() + 0.35)
@@ -995,6 +1062,9 @@ class GUITaskManager:
                         self.logger.log_step(record.task_id, step_idx, action, err_res, attempt=attempt)
                         self.narrator.announce_error(msg)
                         return msg
+                    action_done_ts = time.monotonic()
+                    if action.action in (ActionType.TYPE, ActionType.CLICK, ActionType.HOTKEY):
+                        self.visual_stream.invalidate("post_input")
                     watchdog.pulse()
 
                     # Check if a mid-flight correction arrived during execution!
@@ -1025,7 +1095,11 @@ class GUITaskManager:
 
                     ver = self.verifier.verify(action, res, attempt=attempt, observation=post_obs)
                     if ver.passed and visual_check and before_digest is not None and res.ok and not res.needs_confirm:
-                        changed, vinfo = await self.visual_stream.verify_after_action(before_digest)
+                        changed, vinfo = await self.visual_stream.verify_after_action(
+                            before_digest,
+                            probes_ms=probes_for_action(action.action.value),
+                            action_done_ts=action_done_ts,
+                        )
                         if not changed:
                             from jarvis.gui_agent.models import VerificationResult
 

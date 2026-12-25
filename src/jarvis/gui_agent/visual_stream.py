@@ -24,6 +24,18 @@ from jarvis.config import GUIAgentConfig
 
 GRID_SIZE = 16
 THUMB_WIDTH = 320
+FAST_ACTION_PROBES_MS: tuple[int, ...] = (0, 50, 150)
+SLOW_ACTION_PROBES_MS: tuple[int, ...] = (0, 150, 400, 800, 1500)
+SLOW_VISUAL_ACTIONS: frozenset[str] = frozenset(
+    {"open_app", "open_url", "open_folder", "open_file", "focus_window", "window_control", "close_window"}
+)
+
+
+def probes_for_action(action_name: str) -> tuple[int, ...]:
+    """Select post-action probe schedule based on expected rendering latency."""
+    if (action_name or "").strip().lower() in SLOW_VISUAL_ACTIONS:
+        return SLOW_ACTION_PROBES_MS
+    return FAST_ACTION_PROBES_MS
 
 
 def compute_frame_digest(img: Image.Image, *, width: int = THUMB_WIDTH, grid: int = GRID_SIZE) -> np.ndarray:
@@ -100,6 +112,7 @@ class VisualStreamSampler:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._running = False
+        self._paused = False
         self._epoch = 0
         self._seq = 0
         self._current_interval_ms = self.min_interval_ms
@@ -118,6 +131,22 @@ class VisualStreamSampler:
     @property
     def is_running(self) -> bool:
         return self._running
+
+    @property
+    def is_paused(self) -> bool:
+        with self._lock:
+            return self._paused
+
+    def pause(self, reason: str = "pause") -> None:
+        """Pause background sampling (e.g. during TTS playback or speech hold) and drop stale frames."""
+        with self._lock:
+            self._paused = True
+            self._epoch += 1
+
+    def resume(self) -> None:
+        """Resume background sampling after playback or speech hold ends."""
+        with self._lock:
+            self._paused = False
 
     @property
     def current_interval_ms(self) -> int:
@@ -159,6 +188,7 @@ class VisualStreamSampler:
             if self._running:
                 return True
             self._running = True
+            self._paused = False
             self._stop_event.clear()
             self._current_interval_ms = self.min_interval_ms
             self._thread = threading.Thread(target=self._loop, daemon=True, name="JarvisVisualStream")
@@ -168,6 +198,7 @@ class VisualStreamSampler:
     def stop_task(self) -> None:
         with self._lock:
             self._running = False
+            self._paused = False
             self._stop_event.set()
             self._epoch += 1
             self._latest_frame = None
@@ -182,11 +213,13 @@ class VisualStreamSampler:
             wait_ms = max(self.current_interval_ms, base_fps_ms)
             if self._stop_event.wait(timeout=wait_ms / 1000.0):
                 break
+            if self.is_paused:
+                continue
             self.sample_once()
 
     def sample_once(self) -> VisualFrame | None:
         """Capture one in-memory frame if no other capture is in flight."""
-        if self._capture_fn is None or self._is_sensitive():
+        if self._capture_fn is None or self._is_sensitive() or self.is_paused:
             return None
         if not self._capture_lock.acquire(blocking=False):
             return None
@@ -256,18 +289,24 @@ class VisualStreamSampler:
         self,
         before_digest: np.ndarray | None,
         *,
-        probes_ms: tuple[int, ...] = (0, 50, 150),
+        probes_ms: tuple[int, ...] = FAST_ACTION_PROBES_MS,
+        action_done_ts: float | None = None,
     ) -> tuple[bool, dict[str, Any]]:
-        """Probe screen at +0ms, +50ms, +150ms after an action; unchanged blocks completion."""
+        """Probe screen at absolute offsets from ``action_done_ts``; all-None probes skip cleanly."""
         if before_digest is None:
             return True, {"skipped": True, "reason": "no_before_digest"}
+        base_ts = time.monotonic() if action_done_ts is None else float(action_done_ts)
         last_mean = 0.0
-        for idx, delay_ms in enumerate(probes_ms):
-            if delay_ms > 0:
-                await asyncio.sleep(delay_ms / 1000.0)
+        valid_probes = 0
+        for idx, offset_ms in enumerate(probes_ms):
+            target_ts = base_ts + (max(0, int(offset_ms)) / 1000.0)
+            rem = target_ts - time.monotonic()
+            if rem > 0:
+                await asyncio.sleep(rem)
             after_digest = self.capture_digest_once()
             if after_digest is None:
                 continue
+            valid_probes += 1
             changed, blocks, mean_diff = diff_block_digests(
                 before_digest,
                 after_digest,
@@ -277,12 +316,19 @@ class VisualStreamSampler:
             if changed:
                 return True, {
                     "probe_index": idx,
-                    "probe_ms": delay_ms,
+                    "probe_ms": int(offset_ms),
                     "changed_blocks": len(blocks),
                     "mean_diff": mean_diff,
                 }
+        if valid_probes == 0:
+            return True, {
+                "skipped": True,
+                "reason": "unable_to_capture_after_action",
+                "probes_ms": list(probes_ms),
+            }
         return False, {
             "reason": "画面未变化，动作未生效",
             "probes_ms": list(probes_ms),
             "mean_diff": last_mean,
+            "valid_probes": valid_probes,
         }

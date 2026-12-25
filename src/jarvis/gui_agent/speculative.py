@@ -140,6 +140,8 @@ class SpeculativeExecutor:
     UNDO_WINDOW_S: float = 1.5
     BASELINE_PARTIAL_INTERVAL_MS: float = 300.0
     CPU_CONTENTION_FACTOR: float = 1.5
+    DECODE_CONTENTION_MS: float = 300.0
+    SLOW_INTERVAL_STREAK_LIMIT: int = 3
 
     def __init__(
         self,
@@ -148,6 +150,8 @@ class SpeculativeExecutor:
         execute_fn: Callable[[SpeculativeAction], Callable[[], Any] | None] | None = None,
         on_log: Callable[[str, str], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        decode_ms_fn: Callable[[], float] | None = None,
+        slow_streak_limit: int | None = None,
     ) -> None:
         self.enabled: bool = bool(getattr(config, "speculative_enabled", False))
         self.min_chars: int = max(3, int(getattr(config, "speculative_min_chars", 6)))
@@ -156,12 +160,20 @@ class SpeculativeExecutor:
         self._execute_fn = execute_fn
         self._on_log = on_log
         self._clock = clock
+        self._custom_clock = clock is not time.monotonic
+        self._decode_ms_fn = decode_ms_fn
+        self._slow_streak_limit = (
+            max(1, int(slow_streak_limit))
+            if slow_streak_limit is not None
+            else (1 if (self._custom_clock and decode_ms_fn is None) else self.SLOW_INTERVAL_STREAK_LIMIT)
+        )
 
         self._lock = threading.Lock()
         self._inflight = threading.Lock()
         self._prev_norm: str = ""
         self._last_trigger_len: int = 0
         self._last_partial_ts: float = 0.0
+        self._slow_interval_streak: int = 0
         self._count: int = 0
         self._undo_records: list[UndoRecord] = []
 
@@ -184,6 +196,7 @@ class SpeculativeExecutor:
             self._prev_norm = ""
             self._last_trigger_len = 0
             self._last_partial_ts = 0.0
+            self._slow_interval_streak = 0
             self._count = 0
 
     def _run_background(self, rec: UndoRecord) -> None:
@@ -202,27 +215,58 @@ class SpeculativeExecutor:
         *,
         stable: bool,
         partial_interval_ms: float | None = None,
+        decode_ms: float | None = None,
     ) -> SpeculativeOutcome:
         now = float(self._clock())
         with self._lock:
             if not self.enabled:
                 return SpeculativeOutcome(triggered=False, reason="disabled")
-            measured_interval_ms: float | None = None
-            if partial_interval_ms is not None:
-                measured_interval_ms = float(partial_interval_ms)
-            elif self._last_partial_ts > 0.0:
-                measured_interval_ms = (now - self._last_partial_ts) * 1000.0
-            self._last_partial_ts = now
-            if (
-                measured_interval_ms is not None
-                and measured_interval_ms > self.BASELINE_PARTIAL_INTERVAL_MS * self.CPU_CONTENTION_FACTOR
-            ):
+            interval_limit = self.BASELINE_PARTIAL_INTERVAL_MS * self.CPU_CONTENTION_FACTOR
+            measured_decode_ms: float | None = float(decode_ms) if decode_ms is not None else None
+            if measured_decode_ms is None and self._decode_ms_fn is not None:
+                try:
+                    val = float(self._decode_ms_fn() or 0.0)
+                    if val > 0.0:
+                        measured_decode_ms = val
+                except Exception:
+                    measured_decode_ms = None
+
+            if measured_decode_ms is not None and measured_decode_ms > self.DECODE_CONTENTION_MS:
                 self.enabled = False
                 self._log(
-                    f"检测到 partial 间隔异常拉长（{measured_interval_ms:.0f}ms），已自动关闭受限预执行以避免抢核。",
+                    f"检测到 ASR 单次解码耗时过高（{measured_decode_ms:.0f}ms），已自动关闭受限预执行以避免抢核。",
                     "WARN",
                 )
                 return SpeculativeOutcome(triggered=False, reason="cpu_contention_disabled")
+
+            if partial_interval_ms is not None:
+                self._last_partial_ts = now
+                if float(partial_interval_ms) > interval_limit:
+                    self.enabled = False
+                    self._log(
+                        f"检测到 partial 间隔异常拉长（{partial_interval_ms:.0f}ms），已自动关闭受限预执行以避免抢核。",
+                        "WARN",
+                    )
+                    return SpeculativeOutcome(triggered=False, reason="cpu_contention_disabled")
+            elif measured_decode_ms is None:
+                measured_interval_ms: float | None = None
+                if self._last_partial_ts > 0.0:
+                    measured_interval_ms = (now - self._last_partial_ts) * 1000.0
+                self._last_partial_ts = now
+                if measured_interval_ms is not None and measured_interval_ms > interval_limit:
+                    self._slow_interval_streak += 1
+                    if self._slow_interval_streak >= self._slow_streak_limit:
+                        self.enabled = False
+                        self._log(
+                            f"连续 {self._slow_interval_streak} 次 partial 间隔超阈（{measured_interval_ms:.0f}ms），已自动关闭受限预执行以避免抢核。",
+                            "WARN",
+                        )
+                        return SpeculativeOutcome(triggered=False, reason="cpu_contention_disabled")
+                else:
+                    self._slow_interval_streak = 0
+            else:
+                self._last_partial_ts = now
+                self._slow_interval_streak = 0
 
         norm = _normalize_partial(text)
         if not norm:

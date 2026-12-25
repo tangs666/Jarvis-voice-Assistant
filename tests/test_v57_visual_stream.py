@@ -243,3 +243,143 @@ def test_sensitive_window_skips_capture() -> None:
     assert sampler.sample_once() is None
     assert sampler.capture_digest_once() is None
     assert called == 0
+
+
+async def test_verify_after_action_slow_action_uses_extended_absolute_schedule() -> None:
+    from jarvis.gui_agent.visual_stream import (
+        FAST_ACTION_PROBES_MS,
+        SLOW_ACTION_PROBES_MS,
+        probes_for_action,
+    )
+
+    assert probes_for_action("open_app") == SLOW_ACTION_PROBES_MS == (0, 150, 400, 800, 1500)
+    assert probes_for_action("open_url") == SLOW_ACTION_PROBES_MS
+    assert probes_for_action("open_folder") == SLOW_ACTION_PROBES_MS
+    assert probes_for_action("open_file") == SLOW_ACTION_PROBES_MS
+    assert probes_for_action("type") == FAST_ACTION_PROBES_MS == (0, 50, 150)
+    assert probes_for_action("click") == FAST_ACTION_PROBES_MS
+    assert probes_for_action("hotkey") == FAST_ACTION_PROBES_MS
+    assert probes_for_action("scroll") == FAST_ACTION_PROBES_MS
+
+    # Verify absolute offset scheduling (NOT cumulative sleep) and late change passes
+    before = compute_frame_digest(_solid_img(20))
+    probe_count = [0]
+    probe_times_ms: list[float] = []
+    t_start = time.monotonic()
+
+    def _late_capture():
+        probe_count[0] += 1
+        probe_times_ms.append((time.monotonic() - t_start) * 1000.0)
+        # Change arrives only at the 4th probe (800ms), after 0/150/400ms
+        return _solid_img(220) if probe_count[0] >= 4 else _solid_img(20)
+
+    sampler = VisualStreamSampler(_enabled_cfg(), capture_fn=_late_capture)
+    ok, info = await sampler.verify_after_action(
+        before,
+        probes_ms=SLOW_ACTION_PROBES_MS,
+        action_done_ts=t_start,
+    )
+    assert ok is True
+    assert info["probe_ms"] == 800
+    assert probe_count[0] == 4
+    # Absolute offset around 800ms (would be 0+150+400+800 = 1350ms if cumulative!)
+    assert probe_times_ms[-1] < 1150.0
+
+
+async def test_verify_after_action_all_none_returns_skipped_not_failed() -> None:
+    before = compute_frame_digest(_solid_img(50))
+    sampler = VisualStreamSampler(_enabled_cfg(), capture_fn=lambda: None)
+    ok, info = await sampler.verify_after_action(before, probes_ms=(0, 20, 40))
+    assert ok is True
+    assert info.get("skipped") is True
+    assert info.get("reason") == "unable_to_capture_after_action"
+
+
+def test_visual_stream_pauses_during_speech_and_tts_and_invalidates(tmp_path: Path) -> None:
+    from jarvis.core.events import EventBus
+    from jarvis.core.state import StateMachine
+
+    cfg = AppConfig()
+    cfg.gui_agent.continuous_screen = True
+    cfg.gui_agent.log_dir = str(tmp_path / "logs")
+    cfg.gui_agent.screenshot_dir = str(tmp_path / "shots")
+    calls = 0
+
+    def _cap():
+        nonlocal calls
+        calls += 1
+        return _solid_img(100)
+
+    sensor = MagicMock()
+    sensor.capture_screen_pil.side_effect = lambda region=None: _cap()
+    sensor.check_sensitive_block.return_value = (False, "")
+    sensor.get_active_window_meta.return_value = WindowMeta(hwnd=1, title="App", process="app.exe")
+
+    tm = GUITaskManager(
+        cfg,
+        events=EventBus(),
+        state_machine=StateMachine(),
+        desktop=MagicMock(),
+        sensor=sensor,
+        browser_cdp=MagicMock(),
+        is_playing_fn=lambda: False,
+    )
+    tm._running_flag = True
+    assert tm.visual_stream.sample_once() is not None
+    assert calls == 1
+
+    # Speech hold pauses sampler and invalidates cached frame
+    tm.suspend_for_speech()
+    assert tm.visual_stream.is_paused is True
+    assert tm.visual_stream.latest_frame is None
+    assert tm.visual_stream.sample_once() is None
+    assert calls == 1
+
+    # finish_speech resumes sampler
+    tm.finish_speech()
+    assert tm.visual_stream.is_paused is False
+    assert tm.visual_stream.sample_once() is not None
+    assert calls == 2
+    tm._running_flag = False
+
+
+async def test_task_manager_wires_on_changed_blocks_and_invalidates_on_events(tmp_path: Path) -> None:
+    from jarvis.core.events import EventBus, EventType
+    from jarvis.core.state import StateMachine
+
+    events = EventBus()
+    logs: list[str] = []
+    events.subscribe(EventType.SYSTEM_LOG, lambda ev: logs.append(str(ev.payload.get("message", ""))))
+
+    cfg = AppConfig()
+    cfg.gui_agent.continuous_screen = True
+    cfg.gui_agent.log_dir = str(tmp_path / "logs")
+    cfg.gui_agent.screenshot_dir = str(tmp_path / "shots")
+    img_a = _solid_img(30)
+    img_b = _solid_img(30)
+    arr = np.asarray(img_b).copy()
+    arr[10:120, 10:160, :] = 220
+    img_b = Image.fromarray(arr)
+    seq = iter([img_a, img_b])
+
+    sensor = MagicMock()
+    sensor.capture_screen_pil.side_effect = lambda region=None: next(seq)
+    sensor.check_sensitive_block.return_value = (False, "")
+    sensor.get_active_window_meta.return_value = WindowMeta(hwnd=1, title="App", process="app.exe")
+
+    tm = GUITaskManager(
+        cfg,
+        events=events,
+        state_machine=StateMachine(),
+        desktop=MagicMock(),
+        sensor=sensor,
+        browser_cdp=MagicMock(),
+    )
+    tm.visual_stream.sample_once()
+    tm.visual_stream.sample_once()
+    assert any("持续看屏检测到画面变化" in m for m in logs)
+
+    # pause / emergency stop invalidates cached frame
+    assert tm.visual_stream.latest_frame is not None
+    tm.pause("用户暂停")
+    assert tm.visual_stream.latest_frame is None

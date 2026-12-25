@@ -162,6 +162,10 @@ class ASREngine(ABC):
     def last_partial_stable(self) -> bool:
         return False
 
+    @property
+    def last_decode_ms(self) -> float:
+        return 0.0
+
     @abstractmethod
     def transcribe(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
         """Transcribe mono float32 audio array into text."""
@@ -208,6 +212,7 @@ class SenseVoiceASR(ASREngine):
         self._probe_last_decode_ts: float = 0.0
         self._interval: float = 0.30
         self._min_partial_seconds: float = 1.2
+        self._last_decode_ms: float = 0.0
         self._lock = threading.Lock()
 
     @property
@@ -221,6 +226,10 @@ class SenseVoiceASR(ASREngine):
     @property
     def last_partial_stable(self) -> bool:
         return self._partial_stable
+
+    @property
+    def last_decode_ms(self) -> float:
+        return self._last_decode_ms
 
     def _decode(self, pcm: np.ndarray, sample_rate: int = 16000) -> str:
         stream = self._recognizer.create_stream()
@@ -271,6 +280,7 @@ class SenseVoiceASR(ASREngine):
             t0 = time.perf_counter()
             raw_text = self._decode(buf, sample_rate)
             dt = time.perf_counter() - t0
+            self._last_decode_ms = round(dt * 1000.0, 1)
             if is_probe:
                 self._probe_last_decode_ts = now
             else:

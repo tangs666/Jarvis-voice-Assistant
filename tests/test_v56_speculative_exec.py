@@ -463,6 +463,10 @@ def test_speculative_open_url_and_locate_file_real_prep_and_undo(tmp_path) -> No
     )
 
     # 1. open_url genuinely spawns browser executable with fixed URL and undoes with ctrl+w
+    sensor.get_active_window_meta.side_effect = [
+        WindowMeta(hwnd=303, title="工作窗口", process="code.exe"),
+        WindowMeta(hwnd=404, title="哔哩哔哩 - Microsoft Edge", process="msedge.exe"),
+    ]
     with (
         patch("jarvis.gui_agent.task_manager.resolve_app_executable", return_value=Path(r"C:\Edge\msedge.exe")),
         patch("jarvis.gui_agent.task_manager.subprocess.Popen") as mock_popen,
@@ -476,6 +480,8 @@ def test_speculative_open_url_and_locate_file_real_prep_and_undo(tmp_path) -> No
         desktop.send_hotkey.assert_called_once_with("ctrl+w")
 
     # 2. locate_file genuinely opens real folder via explorer and undoes by closing that folder window
+    sensor.get_active_window_meta.side_effect = None
+    sensor.get_active_window_meta.return_value = WindowMeta(hwnd=303, title="工作窗口", process="code.exe")
     target_dir = tmp_path / "测试资料"
     target_dir.mkdir()
     undo_file = tm._execute_speculative_prep(
@@ -485,3 +491,148 @@ def test_speculative_open_url_and_locate_file_real_prep_and_undo(tmp_path) -> No
     desktop.open_folder.assert_called_once_with(str(target_dir))
     assert undo_file() is True
     desktop.window_action.assert_called_once_with("close", target=target_dir.name)
+
+
+def test_speculative_open_app_undo_preserves_preexisting_window(tmp_path) -> None:
+    from unittest.mock import MagicMock
+
+    from jarvis.config import AppConfig
+    from jarvis.core.events import EventBus
+    from jarvis.core.state import StateMachine
+    from jarvis.gui_agent.models import WindowMeta
+    from jarvis.gui_agent.task_manager import GUITaskManager
+    from jarvis.os_control.desktop import WindowInfo
+
+    cfg = AppConfig()
+    cfg.gui_agent.speculative_enabled = True
+    cfg.gui_agent.log_dir = str(tmp_path / "logs")
+    cfg.gui_agent.screenshot_dir = str(tmp_path / "shots")
+    desktop = MagicMock()
+    desktop.focus_window.return_value = (True, "ok")
+    desktop.window_action.return_value = (True, "ok")
+    launcher = MagicMock()
+    launcher.launch.return_value = (True, "ok")
+    sensor = MagicMock()
+    sensor.get_active_window_meta.return_value = WindowMeta(hwnd=10, title="原工作窗口", process="code.exe")
+
+    old_win = WindowInfo(hwnd=500, title="用户原有记事本", process="notepad.exe", pid=111)
+    new_win = WindowInfo(hwnd=600, title="无标题 - 记事本", process="notepad.exe", pid=222)
+    # Case A: No new window appeared -> MUST NOT close user's existing window
+    desktop.find_windows.side_effect = [[old_win], [old_win]]
+    tm = GUITaskManager(
+        cfg,
+        events=EventBus(),
+        state_machine=StateMachine(),
+        desktop=desktop,
+        launcher=launcher,
+        sensor=sensor,
+        browser_cdp=MagicMock(),
+    )
+    undo_a = tm._execute_speculative_prep(
+        SpeculativeAction(kind="open_app", target="记事本", raw_text="打开记事本应用程序")
+    )
+    assert undo_a is not None
+    assert undo_a() is True
+    desktop.window_action.assert_not_called()
+    desktop.focus_window.assert_called_with("原工作窗口")
+
+    # Case B: A new window spawned -> closes ONLY the new window, never the old one
+    desktop.find_windows.side_effect = [[old_win], [old_win, new_win]]
+    undo_b = tm._execute_speculative_prep(
+        SpeculativeAction(kind="open_app", target="记事本", raw_text="打开记事本应用程序")
+    )
+    assert undo_b is not None
+    assert undo_b() is True
+    desktop.window_action.assert_called_once_with("close", target="无标题 - 记事本")
+
+
+def test_speculative_open_url_undo_refuses_blind_ctrl_w_when_foreground_not_browser(tmp_path) -> None:
+    from pathlib import Path
+    from unittest.mock import MagicMock, patch
+
+    from jarvis.config import AppConfig
+    from jarvis.core.events import EventBus, EventType
+    from jarvis.core.state import StateMachine
+    from jarvis.gui_agent.models import WindowMeta
+    from jarvis.gui_agent.task_manager import GUITaskManager
+
+    cfg = AppConfig()
+    cfg.gui_agent.speculative_enabled = True
+    cfg.gui_agent.log_dir = str(tmp_path / "logs")
+    cfg.gui_agent.screenshot_dir = str(tmp_path / "shots")
+    events = EventBus()
+    logs: list[tuple[str, str]] = []
+    events.subscribe(EventType.SYSTEM_LOG, lambda ev: logs.append((str(ev.payload.get("level")), str(ev.payload.get("message")))))
+    desktop = MagicMock()
+    desktop.focus_window.return_value = (True, "ok")
+    sensor = MagicMock()
+    # Both before launch AND during undo, foreground is NOT the browser (user stayed in VS Code)
+    sensor.get_active_window_meta.return_value = WindowMeta(hwnd=303, title="工作窗口", process="code.exe")
+
+    tm = GUITaskManager(
+        cfg,
+        events=events,
+        state_machine=StateMachine(),
+        desktop=desktop,
+        sensor=sensor,
+        browser_cdp=MagicMock(),
+    )
+    with (
+        patch("jarvis.gui_agent.task_manager.resolve_app_executable", return_value=Path(r"C:\Edge\msedge.exe")),
+        patch("jarvis.gui_agent.task_manager.subprocess.Popen"),
+    ):
+        undo_url = tm._execute_speculative_prep(
+            SpeculativeAction(kind="open_url", target="https://www.bilibili.com", raw_text="打开哔哩哔哩网页")
+        )
+        assert undo_url is not None
+        assert undo_url() is True
+
+    desktop.send_hotkey.assert_not_called()
+    desktop.focus_window.assert_called_once_with("工作窗口")
+    assert any(lvl == "WARN" and "Ctrl+W" in msg for lvl, msg in logs)
+
+
+def test_speculative_cpu_contention_uses_decode_ms_and_three_streak_guard() -> None:
+    # 1. With decode_ms_fn reporting fast decoding, long natural pauses (>450ms) do NOT auto-disable
+    now = {"t": 10.0}
+    decode = {"ms": 110.0}
+    logs: list[tuple[str, str]] = []
+    ex_decode = SpeculativeExecutor(
+        _enabled_cfg(),
+        execute_fn=lambda _act: None,
+        on_log=lambda msg, lvl: logs.append((lvl, msg)),
+        clock=lambda: now["t"],
+        decode_ms_fn=lambda: decode["ms"],
+    )
+    ex_decode.on_partial("打开记事本应用", stable=True)
+    now["t"] += 1.2
+    ex_decode.on_partial("打开记事本应用程序", stable=True)
+    assert ex_decode.enabled is True
+
+    # Real slow decode (>300ms) DOES auto-disable
+    decode["ms"] = 360.0
+    out_slow = ex_decode.on_partial("打开记事本应用程序继续加长", stable=True)
+    assert out_slow.triggered is False
+    assert out_slow.reason == "cpu_contention_disabled"
+    assert ex_decode.enabled is False
+    assert any(lvl == "WARN" for lvl, _ in logs)
+
+    # 2. Without decode_ms_fn, 3-streak limit avoids false disable on 1 or 2 long pauses
+    now2 = {"t": 20.0}
+    ex_streak = SpeculativeExecutor(
+        _enabled_cfg(),
+        execute_fn=lambda _act: None,
+        clock=lambda: now2["t"],
+        slow_streak_limit=3,
+    )
+    ex_streak.on_partial("打开记事本", stable=True)
+    now2["t"] += 0.60
+    ex_streak.on_partial("打开记事本应", stable=True)
+    assert ex_streak.enabled is True
+    now2["t"] += 0.60
+    ex_streak.on_partial("打开记事本应用", stable=True)
+    assert ex_streak.enabled is True
+    now2["t"] += 0.60
+    out3 = ex_streak.on_partial("打开记事本应用程", stable=True)
+    assert out3.reason == "cpu_contention_disabled"
+    assert ex_streak.enabled is False

@@ -265,6 +265,7 @@ class JarvisOrchestrator:
             browser_cdp=self.browser_cdp,
             speak_fn=self._speak_async_fire_and_forget,
             is_playing_fn=lambda: self.player.is_playing or self.state_machine.state == JarvisState.SPEAKING,
+            asr_decode_ms_fn=lambda: float(getattr(self.asr, "last_decode_ms", 0.0)),
         )
 
         self._pending_images_b64: list[str] = []
@@ -323,6 +324,8 @@ class JarvisOrchestrator:
 
     def _on_tts_first_audio(self) -> None:
         self.latency.mark_once("tts_first_audio")
+        if self.gui_agent.visual_stream.is_running:
+            self.gui_agent.visual_stream.pause("tts_playing")
 
     def _on_partial_speech(self, text: str, stable: bool) -> None:
         self.events.emit(EventType.PARTIAL_SPEECH, {"text": text, "stable": stable})
@@ -346,6 +349,7 @@ class JarvisOrchestrator:
     def _on_playback_idle(self) -> None:
         self.recorder.notify_playback_ended()
         self.gui_agent.notify_reply_playback_ended()
+        self.gui_agent.visual_stream.resume()
         if self.latency.has_marks():
             self.latency.mark("playback_end")
             self._emit_latency_log()
@@ -670,6 +674,7 @@ class JarvisOrchestrator:
     def interrupt(self, reason: str = "user") -> None:
         # Halt audio and queued TTS tasks FIRST for instant (<20ms) silence
         self._cancel_all_speech()
+        self.gui_agent.visual_stream.invalidate(f"barge_in:{reason}")
         if self.gui_agent.is_running:
             self.gui_agent.pause(reason="已暂停" if "stop" in reason or "hotkey" in reason else reason)
         with self._turn_lock:
