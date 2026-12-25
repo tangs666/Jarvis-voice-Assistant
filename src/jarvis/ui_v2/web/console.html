@@ -138,6 +138,24 @@
       display: flex;
       gap: 8px;
     }
+    .btn-dashboard {
+      width: 100%;
+      height: 36px;
+      border-radius: var(--r-btn);
+      border: 1px solid var(--accent-border);
+      background: var(--accent-soft);
+      color: var(--text-primary);
+      font-size: var(--fs-13);
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .btn-dashboard:hover {
+      border-color: var(--accent);
+    }
     .btn-mic-test {
       flex: 1;
       height: 36px;
@@ -216,13 +234,20 @@
     </div>
 
     <div class="btn-row">
+      <button class="btn-dashboard" id="dashboard-btn" title="打开/隐藏完整主控台与设置页面">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>
+        <span>主面板 / 设置</span>
+      </button>
+    </div>
+
+    <div class="btn-row">
       <button class="btn-mic-test" id="mic-test-btn" title="对着麦克风说话，实时观察悬浮球波纹与核心脉动">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
         <span id="mic-test-label">麦克风实时测试</span>
       </button>
-      <button class="btn-pause" id="pause-btn">
+      <button class="btn-pause" id="pause-btn" title="立刻打断播报并暂停当前任务">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></svg>
-        <span>暂停接管</span>
+        <span>停止 / 打断</span>
       </button>
     </div>
   </div>
@@ -238,6 +263,7 @@
       const inputEl = document.getElementById("cmd-input");
       const waveEl = document.getElementById("waveform");
       const pauseBtn = document.getElementById("pause-btn");
+      const dashboardBtn = document.getElementById("dashboard-btn");
       const micTestBtn = document.getElementById("mic-test-btn");
       const micTestLabel = document.getElementById("mic-test-label");
       let micTestActive = false;
@@ -318,6 +344,9 @@
       });
       pauseBtn.addEventListener("click", function () {
         if (bridge && bridge.pauseTask) bridge.pauseTask();
+      });
+      dashboardBtn.addEventListener("click", function () {
+        if (bridge && bridge.toggleDashboard) bridge.toggleDashboard();
       });
       micTestBtn.addEventListener("click", function () {
         micTestActive = !micTestActive;

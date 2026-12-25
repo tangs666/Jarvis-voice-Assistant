@@ -12,6 +12,27 @@ from jarvis.gui_agent.models import (
 from jarvis.os_control.sky_context import text_matches_expected
 
 
+_APP_WINDOW_ALIASES: dict[str, tuple[str, ...]] = {
+    "抖音": ("抖音", "douyin"),
+    "douyin": ("抖音", "douyin"),
+    "快手": ("快手", "kuaishou"),
+    "kuaishou": ("快手", "kuaishou"),
+    "微信": ("微信", "wechat", "weixin"),
+    "wechat": ("微信", "wechat", "weixin"),
+    "qq": ("qq",),
+    "钉钉": ("钉钉", "dingtalk"),
+    "飞书": ("飞书", "feishu", "lark"),
+    "企业微信": ("企业微信", "wxwork"),
+    "记事本": ("记事本", "notepad"),
+    "计算器": ("计算器", "calc", "calculator"),
+    "画图": ("画图", "mspaint", "paint"),
+    "任务管理器": ("任务管理器", "taskmgr"),
+    "浏览器": ("edge", "msedge", "chrome", "firefox", "浏览器"),
+    "哔哩哔哩": ("哔哩哔哩", "bilibili", "b站"),
+    "b站": ("哔哩哔哩", "bilibili", "b站"),
+}
+
+
 _ACTION_CN_LABELS: dict[ActionType, str] = {
     ActionType.OPEN_APP: "打开软件",
     ActionType.FOCUS_WINDOW: "切换窗口",
@@ -191,13 +212,21 @@ class ActionVerifier:
             )
 
         if act in (ActionType.OPEN_APP, ActionType.FOCUS_WINDOW):
-            target = (action.match or action.target or action.app or "").strip().lower()
+            raw_target = (action.match or action.target or action.app or "").strip()
+            target = raw_target.lower()
+            aliases = _APP_WINDOW_ALIASES.get(target, (target,)) if target else ()
+            if result.method_used == "browser_fallback" or result.data.get("url"):
+                aliases = (*aliases, "msedge", "chrome", "firefox", "edge")
             if target and observation is not None and observation.windows:
-                found = any(target in (w.title + " " + w.process).lower() for w in observation.windows)
-                if not found and target not in (observation.active_window.title + " " + observation.active_window.process).lower():
+                found = any(
+                    any(a in (w.title + " " + w.process).lower() for a in aliases)
+                    for w in observation.windows
+                )
+                active_hay = (observation.active_window.title + " " + observation.active_window.process).lower()
+                if not found and not any(a in active_hay for a in aliases):
                     return VerificationResult(
                         passed=False,
-                        reason=f"未检测到「{action.match or action.target}」窗口",
+                        reason=f"未检测到「{raw_target}」窗口",
                         should_retry=can_retry,
                         observed_summary=obs_summary,
                     )

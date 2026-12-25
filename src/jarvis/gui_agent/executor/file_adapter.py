@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 
 from jarvis.config import PROJECT_ROOT
+from jarvis.core.cancellation import CancellationToken
+from jarvis.gui_agent.executor._wait import capture_timeout_screenshot, wait_for_condition
 from jarvis.gui_agent.models import StepExecutionResult
 from jarvis.gui_agent.sensing.screen_sensor import ScreenSensor
 from jarvis.os_control.desktop import (
@@ -20,6 +22,21 @@ from jarvis.os_control.windows import AppLauncher
 
 _SYSTEM_PROTECTED_RE = re.compile(r"(c:\\windows|c:\\program files|system32|syswow64)", re.IGNORECASE)
 _TRAY_WAKE_APPS = frozenset({"微信", "wechat", "weixin", "qq", "钉钉", "dingtalk", "飞书", "feishu", "企业微信", "wxwork"})
+_APP_FIND_ALIASES: dict[str, tuple[str, ...]] = {
+    "抖音": ("抖音", "douyin"),
+    "douyin": ("抖音", "douyin"),
+    "快手": ("快手", "kuaishou"),
+    "kuaishou": ("快手", "kuaishou"),
+    "微信": ("微信", "wechat", "weixin"),
+    "qq": ("qq",),
+    "钉钉": ("钉钉", "dingtalk"),
+    "飞书": ("飞书", "feishu", "lark"),
+    "企业微信": ("企业微信", "wxwork"),
+    "记事本": ("记事本", "notepad"),
+    "计算器": ("计算器", "calc", "calculator"),
+    "画图": ("画图", "mspaint", "paint"),
+    "任务管理器": ("任务管理器", "taskmgr"),
+}
 
 
 class FileDesktopAdapter:
@@ -37,6 +54,83 @@ class FileDesktopAdapter:
         self.launcher = launcher
         self.sensor = sensor
         self.screenshot_dir = Path(screenshot_dir) if screenshot_dir else (PROJECT_ROOT / "data" / "gui_screenshots")
+
+    def _find_window_by_aliases(self, name: str):
+        candidates = _APP_FIND_ALIASES.get(name.strip().lower(), (name,))
+        for alias in candidates:
+            win = self.desktop.find_window(alias)
+            if win is not None:
+                return win, alias
+        return None, name
+
+    async def open_app_async(
+        self,
+        target: str,
+        *,
+        token: CancellationToken | None = None,
+        timeout_s: float = 10.0,
+    ) -> StepExecutionResult:
+        """Launch an app strictly by resolved exe path and wait until its window actually appears."""
+        name = (target or "").strip()
+        if not name:
+            return StepExecutionResult(ok=False, action="open_app", error="未指定应用名")
+        existing, matched = self._find_window_by_aliases(name)
+        if existing is not None:
+            ok_f, msg_f = self.desktop.focus_window(matched)
+            if ok_f:
+                return StepExecutionResult(ok=True, action="open_app", method_used="focus_existing", summary=f"{name}已打开")
+            if ADMIN_ELEVATION_ERROR in msg_f or is_window_elevated_above_current(getattr(existing, "hwnd", 0)):
+                return StepExecutionResult(ok=False, action="open_app", method_used="uipi_guard", error=ADMIN_ELEVATION_ERROR)
+            if name.lower() not in _TRAY_WAKE_APPS:
+                return StepExecutionResult(
+                    ok=False,
+                    action="open_app",
+                    method_used="focus_existing",
+                    error=f"{name}已在运行但无法置顶（可能以管理员权限运行）：{msg_f}",
+                )
+
+        ok, msg = self.launcher.launch(name)
+        if not ok:
+            return StepExecutionResult(ok=False, action="open_app", method_used="system_launcher", error=msg)
+
+        # Wait for the real app window to appear (Electron/desktop apps like Douyin need 1-6s!)
+        found_alias = [name]
+
+        def _window_ready() -> bool:
+            w, a = self._find_window_by_aliases(name)
+            if w is not None:
+                found_alias[0] = a
+                return True
+            return False
+
+        ready = await wait_for_condition(
+            _window_ready,
+            timeout_s=max(1.0, float(timeout_s)),
+            interval_s=0.35,
+            token=token,
+        )
+        if not ready:
+            if token is not None and token.is_cancelled:
+                return StepExecutionResult(ok=False, action="open_app", paused=True, error="已暂停")
+            shot = capture_timeout_screenshot(self.sensor, label=f"open_app_{name}")
+            return StepExecutionResult(
+                ok=False,
+                action="open_app",
+                method_used="system_launcher",
+                error=f"启动{name}后等待超时，未检测到窗口",
+                data={"detail": msg, "screenshot_path": shot},
+            )
+        try:
+            self.desktop.focus_window(found_alias[0])
+        except Exception:
+            pass
+        return StepExecutionResult(
+            ok=True,
+            action="open_app",
+            method_used="system_launcher",
+            summary=f"{name}已打开",
+            data={"detail": msg},
+        )
 
     def open_app(self, target: str) -> StepExecutionResult:
         name = (target or "").strip()

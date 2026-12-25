@@ -18,14 +18,23 @@ _CLEAR_RETYPE_RE = re.compile(r"^(?:清空|改了|不对|重新输入)[，,、\s
 _READ_DRAFT_RE = re.compile(r"^(?:先念一遍|念一遍|读一下|读一遍|念给我听|看看写了什么)[吧啊。！!]*$")
 _CONFIRM_SEND_RE = re.compile(r"^(?:发送|发出去|确认发送|发吧|直接发|发过去|好的发送|嗯发吧)[吧啊。！!]*$")
 
-# Browser search: "打开浏览器，哔哩哔哩搜索vivo手机" / "打开B站搜vivo手机"
-_SITE_PAT = r"哔哩哔哩|bilibili|b站|知乎|百度|必应|bing|github|淘宝|京东|小红书|微博|豆瓣|youtube|google|谷歌"
+# Browser search: "打开浏览器，哔哩哔哩搜索vivo手机" / "打开B站搜vivo手机" / "帮我打开浏览器里的哔哩哔哩"
+_SITE_PAT = r"哔哩哔哩|bilibili|b站|知乎|百度|必应|bing|github|淘宝|京东|小红书|微博|豆瓣|youtube|google|谷歌|抖音|douyin|快手|kuaishou"
+_BROWSER_PREFIX_PAT = (
+    r"(?:请你?|麻烦你?)?(?:帮我|给我)?"
+    r"(?:(?:在|用|打开)\s*(?:本机|默认)?(?:edge|chrome|谷歌)?浏览器(?:里|中|里的|上的)?[，,、\s]*)?"
+    r"(?:打开|前往|进入|访问|用浏览器打开)?\s*(?:浏览器(?:里|中|上)?的\s*)?(?:网页版\s*)?"
+)
 _BROWSER_SEARCH_RE = re.compile(
-    rf"(?:打开浏览器[，,、\s]*)?(?:打开|前往|用浏览器打开)?\s*({_SITE_PAT})\s*(?:并|然后|里)?\s*(?:搜索一下|搜一下|搜索|搜|查一下)\s*(.+?)[。！!？?]*$",
+    rf"{_BROWSER_PREFIX_PAT}({_SITE_PAT})\s*(?:并|然后|里)?\s*(?:搜索一下|搜一下|搜索|搜|查一下)\s*(.+?)[。！!？?]*$",
     re.IGNORECASE,
 )
 _BROWSER_OPEN_ONLY_RE = re.compile(
-    rf"(?:打开浏览器[，,、\s]*)?(?:打开|前往|用浏览器打开)\s*({_SITE_PAT})[吧啊。！!]*$",
+    rf"^(?:请你?|麻烦你?)?(?:帮我|给我)?"
+    rf"(?:(?:在|用|打开)\s*(?:本机|默认)?(?:edge|chrome|谷歌)?浏览器(?:里|中|里的|上的)?[，,、\s]*)"
+    rf"(?:打开|前往|进入|访问)?\s*({_SITE_PAT})[吧啊。！!]*$"
+    rf"|^(?:请你?|麻烦你?)?(?:帮我|给我)?(?:打开|前往|进入|访问|用浏览器打开)\s*"
+    rf"(?:浏览器(?:里|中|上)?的\s*)?(?:网页版\s*)?({_SITE_PAT})[吧啊。！!]*$",
     re.IGNORECASE,
 )
 
@@ -283,7 +292,15 @@ class ActionPlanner:
 
         m_bo = _BROWSER_OPEN_ONLY_RE.search(raw)
         if m_bo:
-            site = m_bo.group(1).strip()
+            site = (m_bo.group(1) or m_bo.group(2) or "").strip()
+            has_browser_hint = any(k in raw.lower() for k in ("浏览器", "网页版", "edge", "chrome"))
+            if site.lower() in ("抖音", "douyin", "快手", "kuaishou") and not has_browser_hint:
+                return ActionPlan(
+                    goal=raw,
+                    steps=[GUIAction(action=ActionType.OPEN_APP, target=site)],
+                    source="deterministic",
+                    browser_mode=browser_mode,  # type: ignore[arg-type]
+                )
             return ActionPlan(
                 goal=raw,
                 steps=[GUIAction(action=ActionType.OPEN_URL, target=site)],

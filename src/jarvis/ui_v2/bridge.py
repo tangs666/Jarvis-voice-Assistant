@@ -149,6 +149,7 @@ def create_qt_bridge_class() -> type:
             on_pause_task: Callable[[], Any] | None = None,
             on_resolve_confirm: Callable[[str], Any] | None = None,
             on_toggle_console: Callable[[], Any] | None = None,
+            on_toggle_dashboard: Callable[[], Any] | None = None,
             on_save_orb_position: Callable[[int, int], Any] | None = None,
             on_set_low_spec: Callable[[bool], Any] | None = None,
             on_set_mic_test: Callable[[bool], Any] | None = None,
@@ -161,6 +162,7 @@ def create_qt_bridge_class() -> type:
             self._on_pause_task = on_pause_task
             self._on_resolve_confirm = on_resolve_confirm
             self._on_toggle_console = on_toggle_console
+            self._on_toggle_dashboard = on_toggle_dashboard
             self._on_save_orb_position = on_save_orb_position
             self._on_set_low_spec = on_set_low_spec
             self._on_set_mic_test = on_set_mic_test
@@ -204,6 +206,11 @@ def create_qt_bridge_class() -> type:
         def toggleConsole(self) -> None:
             if self._on_toggle_console is not None:
                 self._on_toggle_console()
+
+        @Slot()
+        def toggleDashboard(self) -> None:
+            if self._on_toggle_dashboard is not None:
+                self._on_toggle_dashboard()
 
         @Slot(int, int)
         def saveOrbPosition(self, x: int, y: int) -> None:

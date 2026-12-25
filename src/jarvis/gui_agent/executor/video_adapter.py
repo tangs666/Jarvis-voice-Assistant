@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from jarvis.core.cancellation import CancellationToken
-from jarvis.gui_agent.executor._wait import cancellable_sleep
+from jarvis.gui_agent.executor._wait import cancellable_sleep, capture_timeout_screenshot, wait_for_condition
 from jarvis.gui_agent.executor.browser_adapter import BrowserAdapter
 from jarvis.gui_agent.models import StepExecutionResult
 from jarvis.gui_agent.sensing.screen_sensor import (
@@ -17,8 +17,8 @@ from jarvis.gui_agent.sensing.screen_sensor import (
     compute_region_pixel_diff,
     read_browser_address_url,
 )
-from jarvis.os_control.desktop import DesktopController
-from jarvis.os_control.windows import AppLauncher
+from jarvis.os_control.desktop import ADMIN_ELEVATION_ERROR, DesktopController, is_window_elevated_above_current
+from jarvis.os_control.windows import AppLauncher, resolve_app_executable
 
 _BROWSER_PROCS = ("msedge.exe", "chrome.exe", "firefox.exe", "msedge", "chrome", "firefox")
 _SINGLE_VIDEO_HOSTS = ("v.qq.com", "iqiyi.com", "youku.com", "acfun.cn", "mgtv.com")
@@ -127,6 +127,72 @@ class VideoAdapter:
         self.browser = browser
         self.sensor = sensor
         self.pixel_diff_threshold = float(pixel_diff_threshold)
+
+    async def open_platform(
+        self,
+        platform: str,
+        *,
+        mode: str = "daily",
+        token: CancellationToken | None = None,
+        timeout_s: float = 10.0,
+    ) -> StepExecutionResult:
+        """Open 抖音/快手 cleanly: focus existing -> launch native exe & wait -> fallback to web browser."""
+        plat = _PLATFORM_WEB_ALIAS.get((platform or "抖音").strip().lower(), "抖音")
+        aliases = ("抖音", "douyin") if plat == "抖音" else ("快手", "kuaishou") if plat == "快手" else (plat,)
+
+        for alias in aliases:
+            win = self.desktop.find_window(alias)
+            if win is not None:
+                ok_f, msg_f = self.desktop.focus_window(alias)
+                if ok_f:
+                    return StepExecutionResult(
+                        ok=True,
+                        action="open_app",
+                        method_used="focus_existing",
+                        summary=f"{plat}已打开",
+                        data={"platform": plat},
+                    )
+                if ADMIN_ELEVATION_ERROR in msg_f or is_window_elevated_above_current(getattr(win, "hwnd", 0)):
+                    return StepExecutionResult(ok=False, action="open_app", method_used="uipi_guard", error=ADMIN_ELEVATION_ERROR)
+
+        # Prefer installed native client when available, waiting until its real window appears
+        exe = resolve_app_executable(plat)
+        if exe is not None:
+            ok, msg = self.launcher.launch(plat)
+            if ok:
+                matched_alias = [plat]
+
+                def _client_ready() -> bool:
+                    for a in aliases:
+                        if self.desktop.find_window(a) is not None:
+                            matched_alias[0] = a
+                            return True
+                    return False
+
+                ready = await wait_for_condition(_client_ready, timeout_s=max(1.0, float(timeout_s)), interval_s=0.35, token=token)
+                if ready:
+                    try:
+                        self.desktop.focus_window(matched_alias[0])
+                    except Exception:
+                        pass
+                    return StepExecutionResult(
+                        ok=True,
+                        action="open_app",
+                        method_used="native_video_client",
+                        summary=f"{plat}已打开",
+                        data={"platform": plat, "detail": msg},
+                    )
+                if token is not None and token.is_cancelled:
+                    return StepExecutionResult(ok=False, action="open_app", paused=True, error="已暂停")
+                # Native client failed to show a window within timeout -> fall back to web version with screenshot diagnostic
+                capture_timeout_screenshot(self.sensor, label=f"open_video_{plat}")
+
+        res = await self.browser.open_url(plat, mode=mode, token=token)
+        res.data["platform"] = plat
+        if res.ok:
+            res.method_used = "browser_fallback"
+            res.summary = f"已在浏览器打开{plat}"
+        return res
 
     async def open_and_search(
         self,

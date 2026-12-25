@@ -10,7 +10,7 @@ from PySide6.QtGui import QMouseEvent, QRegion, QShowEvent
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QMenu, QVBoxLayout, QWidget
 
 from jarvis.gui_agent.overlay_coexist import (
     apply_non_competing_zorder,
@@ -39,6 +39,8 @@ class OrbWindow(QWidget):
         on_double_click: Callable[[], None] | None = None,
         on_long_press: Callable[[], None] | None = None,
         on_position_changed: Callable[[int, int], None] | None = None,
+        on_open_dashboard: Callable[[], None] | None = None,
+        on_quit: Callable[[], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -51,6 +53,8 @@ class OrbWindow(QWidget):
         self._on_double_click = on_double_click
         self._on_long_press = on_long_press
         self._on_position_changed = on_position_changed
+        self._on_open_dashboard = on_open_dashboard
+        self._on_quit = on_quit
 
         self._press_global: QPoint | None = None
         self._drag_offset: QPoint | None = None
@@ -182,6 +186,25 @@ class OrbWindow(QWidget):
         return QPoint(x, y)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.RightButton:
+            menu = QMenu(self)
+            menu.setStyleSheet(
+                "QMenu { background: #14161C; color: #E8EAED; border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; padding: 6px; }"
+                "QMenu::item { padding: 7px 18px; border-radius: 6px; }"
+                "QMenu::item:selected { background: rgba(124,92,255,0.28); }"
+            )
+            if self._on_open_dashboard is not None:
+                menu.addAction("打开 / 隐藏 主面板与设置", self._on_open_dashboard)
+            if self._on_double_click is not None:
+                menu.addAction("展开 / 收起 快捷指令台", self._on_double_click)
+            if self._on_long_press is not None:
+                menu.addAction("停止 / 打断当前播报", self._on_long_press)
+            if self._on_quit is not None:
+                menu.addSeparator()
+                menu.addAction("退出贾维斯", self._on_quit)
+            menu.exec(event.globalPosition().toPoint())
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             gp = event.globalPosition().toPoint()
             self._press_global = gp

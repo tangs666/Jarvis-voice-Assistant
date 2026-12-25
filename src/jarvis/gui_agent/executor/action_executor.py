@@ -219,7 +219,12 @@ class ActionExecutor:
         act = action.action
 
         if act == ActionType.OPEN_APP:
-            return self.files.open_app(action.target or action.app)
+            tgt = (action.target or action.app or "").strip()
+            if tgt.lower() in ("抖音", "douyin", "快手", "kuaishou"):
+                return await self.video.open_platform(tgt, mode=ctx.browser_mode, token=ctx.token)
+            if hasattr(self.files, "open_app_async"):
+                return await self.files.open_app_async(tgt, token=ctx.token)
+            return self.files.open_app(tgt)
 
         if act == ActionType.FOCUS_WINDOW:
             target = action.match or action.target or action.app

@@ -112,10 +112,13 @@ _WEB_TYPE_RE = re.compile(
 
 # 4. Browser open site + optional search
 _SITE_NAMES_PAT = (
-    r"b站|bilibili|哔哩哔哩|知乎|百度|必应|bing|github|淘宝|京东|小红书|抖音网页版|微博|豆瓣|youtube|google|谷歌"
+    r"b站|bilibili|哔哩哔哩|知乎|百度|必应|bing|github|淘宝|京东|小红书|抖音网页版|抖音|douyin|快手|kuaishou|微博|豆瓣|youtube|google|谷歌"
 )
 _BROWSER_OPEN_RE = re.compile(
-    rf"^(?:请你?|麻烦你?|你)?(?:帮我|给我)?(?:打开|前往|进入|用\s*edge\s*打开|用浏览器打开)\s*(?:一下)?\s*"
+    rf"^(?:请你?|麻烦你?|你)?(?:帮我|给我)?"
+    rf"(?:(?:在|用|打开)\s*(?:本机|默认)?(?:edge|chrome|谷歌)?浏览器(?:里|中|里的|上的)?[，,、\s]*)?"
+    rf"(?:打开|前往|进入|访问|用\s*edge\s*打开|用浏览器打开)?\s*(?:一下)?\s*"
+    rf"(?:浏览器(?:里|中|上)?的\s*)?(?:网页版\s*)?"
     rf"({_SITE_NAMES_PAT})"
     rf"(?:\s*[，,、]?\s*(?:并|然后|再)?(?:搜一下|搜索一下|搜索|搜|查一下|找一下)\s*(.+?))?\s*[吧啊呀哦呢。！!]*$",
     re.IGNORECASE,

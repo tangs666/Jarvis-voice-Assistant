@@ -263,6 +263,8 @@ class JarvisOrchestrator:
         self._turn_first_ms: dict[int, float] = {}
         self._active_turn: TurnContext | None = None
         self._turn_lock = threading.Lock()
+        self._speech_epoch: int = 0
+        self._speech_tasks: set[asyncio.Task[Any]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._loop_thread: threading.Thread | None = None
         self._started = False
@@ -599,13 +601,36 @@ class JarvisOrchestrator:
             "listening": self.recorder.is_listening,
         }
 
+    def _cancel_all_speech(self) -> None:
+        """Bump speech epoch, cancel every tracked TTS task, and halt playback immediately."""
+        self._speech_epoch += 1
+        self.player.stop()
+        tasks = list(self._speech_tasks)
+        self._speech_tasks.clear()
+        if tasks and self._loop and self._loop.is_running():
+            def _cancel_on_loop() -> None:
+                for t in tasks:
+                    if not t.done():
+                        t.cancel()
+            try:
+                cur_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                cur_loop = None
+            if cur_loop is self._loop:
+                _cancel_on_loop()
+            else:
+                self._loop.call_soon_threadsafe(_cancel_on_loop)
+
     def _speak_async_fire_and_forget(self, text: str) -> None:
         if self.tts_muted or not self._enable_audio_hw or not text:
             return
         if self._loop and self._loop.is_running():
-            asyncio.run_coroutine_threadsafe(self._speak_one_shot(text), self._loop)
+            epoch = self._speech_epoch
+            asyncio.run_coroutine_threadsafe(self._speak_one_shot(text, speech_epoch=epoch), self._loop)
 
     def interrupt(self, reason: str = "user") -> None:
+        # Halt audio and queued TTS tasks FIRST for instant (<20ms) silence
+        self._cancel_all_speech()
         if self.gui_agent.is_running:
             self.gui_agent.pause(reason="已暂停" if "stop" in reason or "hotkey" in reason else reason)
         with self._turn_lock:
@@ -613,12 +638,20 @@ class JarvisOrchestrator:
             self._active_turn = None
         if active is not None:
             active.cancel(reason)
-        self.player.stop()
         if reason != "shutdown":
             self.sfx.play("interrupt_cut")
             self.state_machine.transition(JarvisState.INTERRUPTED, reason)
             self.events.log(f"已中断当前响应 ({reason})", "WARN")
-            self.state_machine.transition(JarvisState.IDLE)
+            target_state = (
+                JarvisState.LISTENING
+                if self.recorder.is_listening and "barge_in" in reason
+                else JarvisState.IDLE
+            )
+            self.state_machine.transition(target_state)
+
+    def submit_text(self, text: str, *, speak_reply: bool = True) -> int | None:
+        """Convenience alias for submit_user_input (used by UI bridges)."""
+        return self.submit_user_input(text, speak_reply=speak_reply)
 
     # ---------- Input Submission ----------
     def submit_user_input(self, text: str, *, speak_reply: bool = True) -> int | None:
@@ -1435,6 +1468,7 @@ class JarvisOrchestrator:
         calls: list[ToolCallRequest] = []
         suppress = False
         chunker = SentenceChunker(min_chars=8, max_chars=70, first_min_chars=6, first_max_chars=24)
+        epoch = self._speech_epoch
         can_speak = speak_reply and not self.tts_muted and self.player.is_available and self.tts.name != "disabled"
         tts_queue: asyncio.Queue[asyncio.Task[Any] | None] = asyncio.Queue(maxsize=4)
         tts_tasks: list[asyncio.Task[Any]] = []
@@ -1448,10 +1482,18 @@ class JarvisOrchestrator:
                     break
                 try:
                     clip = await task
-                    if clip is not None and not turn.token.is_cancelled and not tts_aborted and not self.tts_muted:
+                    if (
+                        clip is not None
+                        and not turn.token.is_cancelled
+                        and not tts_aborted
+                        and not self.tts_muted
+                        and epoch == self._speech_epoch
+                    ):
                         self.state_machine.transition(JarvisState.SPEAKING, "语音播报中", turn_id=turn.turn_id)
                         self.player.enqueue(clip)
                 except CancelledError:
+                    break
+                except asyncio.CancelledError:
                     break
                 except Exception as exc:
                     self.events.log(f"TTS 合成失败: {exc}", "WARN", turn_id=turn.turn_id)
@@ -1464,11 +1506,18 @@ class JarvisOrchestrator:
                 return
             tts_aborted = True
             for t in tts_tasks:
+                self._speech_tasks.discard(t)
                 if not t.done():
                     t.cancel()
             self.player.stop()
 
+        fake_tool_prose_re = re.compile(
+            r"(?:正在使用|调用工具|执行工具)[^。！？\n]{0,16}(?:browser_open|browser_control|launch_app|send_chat_message|desktop_input|window_control|open_folder|shell_exec)",
+            re.IGNORECASE,
+        )
         consumer_task = asyncio.create_task(_consumer()) if can_speak else None
+        if consumer_task is not None:
+            self._speech_tasks.add(consumer_task)
         try:
             async for chunk in self.llm.stream_chat(
                 messages,
@@ -1482,16 +1531,24 @@ class JarvisOrchestrator:
                     self._record_first_token(turn)
                     chunks.append(chunk.delta_text)
                     joined = "".join(chunks)
-                    if "<tool_call>" in joined or ("```" in joined and ('"name"' in joined or "```python" in joined or "```json" in joined)):
+                    if (
+                        "<tool_call>" in joined
+                        or "<think>" in joined
+                        or fake_tool_prose_re.search(joined)
+                        or ("```" in joined and ('"name"' in joined or "```python" in joined or "```json" in joined))
+                    ):
                         suppress = True
                         if can_speak:
                             _abort_tts()
                     elif not suppress:
                         self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": chunk.delta_text}, turn_id=turn.turn_id)
-                        if can_speak and not tts_aborted and not self.tts_muted:
+                        if can_speak and not tts_aborted and not self.tts_muted and epoch == self._speech_epoch:
                             for sentence in chunker.push(chunk.delta_text):
+                                if epoch != self._speech_epoch or self.tts_muted or turn.token.is_cancelled:
+                                    break
                                 t = asyncio.create_task(self.tts.synthesize(sentence, token=turn.token))
                                 tts_tasks.append(t)
+                                self._speech_tasks.add(t)
                                 await tts_queue.put(t)
                 if chunk.tool_calls:
                     calls.extend(chunk.tool_calls)
@@ -1499,11 +1556,12 @@ class JarvisOrchestrator:
                         _abort_tts()
 
             if can_speak:
-                if not suppress and not calls and not tts_aborted and not self.tts_muted:
+                if not suppress and not calls and not tts_aborted and not self.tts_muted and epoch == self._speech_epoch:
                     tail = chunker.flush()
                     if tail:
                         t = asyncio.create_task(self.tts.synthesize(tail, token=turn.token))
                         tts_tasks.append(t)
+                        self._speech_tasks.add(t)
                         await tts_queue.put(t)
                 await tts_queue.put(None)
                 if consumer_task is not None:
@@ -1514,6 +1572,11 @@ class JarvisOrchestrator:
             if consumer_task is not None:
                 consumer_task.cancel()
             raise
+        finally:
+            for t in tts_tasks:
+                self._speech_tasks.discard(t)
+            if consumer_task is not None:
+                self._speech_tasks.discard(consumer_task)
         return "".join(chunks).strip(), calls
 
     async def _stream_llm_with_tts(
@@ -1525,8 +1588,10 @@ class JarvisOrchestrator:
         speak_reply: bool,
     ) -> str:
         chunker = SentenceChunker(min_chars=8, max_chars=70, first_min_chars=6, first_max_chars=24)
+        epoch = self._speech_epoch
         full_parts: list[str] = []
         tts_queue: asyncio.Queue[asyncio.Task[Any] | None] = asyncio.Queue(maxsize=4)
+        tts_tasks: list[asyncio.Task[Any]] = []
         can_speak = speak_reply and not self.tts_muted and self.player.is_available and self.tts.name != "disabled"
 
         async def _consumer() -> None:
@@ -1537,10 +1602,17 @@ class JarvisOrchestrator:
                     break
                 try:
                     clip = await task
-                    if clip is not None and not turn.token.is_cancelled and not self.tts_muted:
+                    if (
+                        clip is not None
+                        and not turn.token.is_cancelled
+                        and not self.tts_muted
+                        and epoch == self._speech_epoch
+                    ):
                         self.state_machine.transition(JarvisState.SPEAKING, "语音播报中", turn_id=turn.turn_id)
                         self.player.enqueue(clip)
                 except CancelledError:
+                    break
+                except asyncio.CancelledError:
                     break
                 except Exception as exc:
                     self.events.log(f"TTS 合成失败: {exc}", "WARN", turn_id=turn.turn_id)
@@ -1548,6 +1620,8 @@ class JarvisOrchestrator:
                     tts_queue.task_done()
 
         consumer_task = asyncio.create_task(_consumer()) if can_speak else None
+        if consumer_task is not None:
+            self._speech_tasks.add(consumer_task)
         try:
             async for chunk in self.llm.stream_chat(
                 messages,
@@ -1562,36 +1636,62 @@ class JarvisOrchestrator:
                 self._record_first_token(turn)
                 full_parts.append(chunk.delta_text)
                 self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": chunk.delta_text}, turn_id=turn.turn_id)
-                if can_speak and not self.tts_muted:
+                if can_speak and not self.tts_muted and epoch == self._speech_epoch:
                     for sentence in chunker.push(chunk.delta_text):
-                        await tts_queue.put(asyncio.create_task(self.tts.synthesize(sentence, token=turn.token)))
+                        if epoch != self._speech_epoch or self.tts_muted or turn.token.is_cancelled:
+                            break
+                        t = asyncio.create_task(self.tts.synthesize(sentence, token=turn.token))
+                        tts_tasks.append(t)
+                        self._speech_tasks.add(t)
+                        await tts_queue.put(t)
 
             if can_speak:
-                if not self.tts_muted:
+                if not self.tts_muted and epoch == self._speech_epoch:
                     tail = chunker.flush()
                     if tail:
-                        await tts_queue.put(asyncio.create_task(self.tts.synthesize(tail, token=turn.token)))
+                        t = asyncio.create_task(self.tts.synthesize(tail, token=turn.token))
+                        tts_tasks.append(t)
+                        self._speech_tasks.add(t)
+                        await tts_queue.put(t)
                 await tts_queue.put(None)
                 if consumer_task is not None:
                     await consumer_task
         except Exception:
+            for t in tts_tasks:
+                self._speech_tasks.discard(t)
+                if not t.done():
+                    t.cancel()
             if consumer_task is not None:
                 consumer_task.cancel()
             raise
+        finally:
+            for t in tts_tasks:
+                self._speech_tasks.discard(t)
+            if consumer_task is not None:
+                self._speech_tasks.discard(consumer_task)
         return "".join(full_parts).strip()
 
-    async def _speak_one_shot(self, text: str, token: Any = None) -> None:
+    async def _speak_one_shot(self, text: str, token: Any = None, *, speech_epoch: int | None = None) -> None:
         if self.tts_muted or not self.player.is_available or self.tts.name == "disabled":
             return
+        epoch = self._speech_epoch if speech_epoch is None else speech_epoch
+        if epoch != self._speech_epoch:
+            return
+        cur_task = asyncio.current_task()
+        if cur_task is not None:
+            self._speech_tasks.add(cur_task)
         chunker = SentenceChunker(min_chars=8, max_chars=70, first_min_chars=6, first_max_chars=24)
         sentences = chunker.push(text)
         tail = chunker.flush()
         if tail:
             sentences.append(tail)
         if not sentences:
+            if cur_task is not None:
+                self._speech_tasks.discard(cur_task)
             return
 
         tts_queue: asyncio.Queue[asyncio.Task[Any] | None] = asyncio.Queue(maxsize=4)
+        tts_tasks: list[asyncio.Task[Any]] = []
 
         async def _consumer() -> None:
             while True:
@@ -1601,24 +1701,50 @@ class JarvisOrchestrator:
                     break
                 try:
                     clip = await task
-                    if clip is not None and not self.tts_muted and (token is None or not token.is_cancelled):
+                    if (
+                        clip is not None
+                        and not self.tts_muted
+                        and epoch == self._speech_epoch
+                        and (token is None or not token.is_cancelled)
+                    ):
                         self.state_machine.transition(JarvisState.SPEAKING, "语音播报中")
                         self.player.enqueue(clip)
+                except asyncio.CancelledError:
+                    break
                 except Exception as exc:
                     self.events.log(f"TTS 合成错误: {exc}", "WARN")
                 finally:
                     tts_queue.task_done()
 
         consumer_task = asyncio.create_task(_consumer())
+        self._speech_tasks.add(consumer_task)
         try:
             for s in sentences:
-                if self.tts_muted or (token is not None and token.is_cancelled):
+                if self.tts_muted or epoch != self._speech_epoch or (token is not None and token.is_cancelled):
                     break
-                await tts_queue.put(asyncio.create_task(self.tts.synthesize(s, token=token)))
+                t = asyncio.create_task(self.tts.synthesize(s, token=token))
+                tts_tasks.append(t)
+                self._speech_tasks.add(t)
+                await tts_queue.put(t)
             await tts_queue.put(None)
             await consumer_task
-        except Exception:
+        except asyncio.CancelledError:
+            for t in tts_tasks:
+                if not t.done():
+                    t.cancel()
             consumer_task.cancel()
+            raise
+        except Exception:
+            for t in tts_tasks:
+                if not t.done():
+                    t.cancel()
+            consumer_task.cancel()
+        finally:
+            for t in tts_tasks:
+                self._speech_tasks.discard(t)
+            self._speech_tasks.discard(consumer_task)
+            if cur_task is not None:
+                self._speech_tasks.discard(cur_task)
 
     # ---------- Diagnostics ----------
     async def run_diagnostics(self) -> dict[str, Any]:

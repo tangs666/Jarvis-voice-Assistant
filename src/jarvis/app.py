@@ -114,7 +114,7 @@ def run_web_desktop(*, port: int = 8765, browser_only: bool = False) -> int:
     hotkey_thread = Win32GlobalHotkeyThread(on_warning=lambda msg: orchestrator.events.log(msg, "WARN"))
     hotkey_thread.add(
         config.gui_agent.emergency_stop_hotkey,
-        lambda: orchestrator.gui_agent.pause("已暂停"),
+        lambda: orchestrator.interrupt("hotkey_stop"),
     )
     if config.ui.global_hotkey:
         hotkey_thread.add(config.ui.global_hotkey, _show_window)
@@ -213,7 +213,7 @@ def run_qt_gui(*, start_mode: str | None = None) -> int:
     hotkey_thread = Win32GlobalHotkeyThread(on_warning=lambda msg: orchestrator.events.log(msg, "WARN"))
     hotkey_thread.add(
         config.gui_agent.emergency_stop_hotkey,
-        lambda: orchestrator.gui_agent.pause("已暂停"),
+        lambda: orchestrator.interrupt("hotkey_stop"),
     )
     registered_hks = hotkey_thread.start()
     if registered_hks:

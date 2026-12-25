@@ -11,7 +11,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 CONSOLE_WIDTH = 360
-CONSOLE_HEIGHT = 360
+CONSOLE_HEIGHT = 412
 _CONSOLE_HTML_PATH = Path(__file__).resolve().parent / "web" / "console.html"
 
 
@@ -62,7 +62,7 @@ class ConsoleWindow(QWidget):
         if screen is None:
             self.move(orb_pos.x() - self.width() - gap, orb_pos.y())
             return
-        geo = screen.geometry()
+        geo = screen.availableGeometry()
         orb_cx = orb_pos.x() + orb_size // 2
         if orb_cx >= geo.left() + geo.width() // 2:
             x = orb_pos.x() - self.width() - gap
@@ -71,5 +71,5 @@ class ConsoleWindow(QWidget):
         y = orb_pos.y() + orb_size // 2 - self.height() // 2
         x = max(geo.left() + 8, min(x, geo.left() + geo.width() - self.width() - 8))
         # Reserve top 60px so we never overlap focusd-island.exe
-        y = max(geo.top() + 60, min(y, geo.top() + geo.height() - self.height() - 48))
+        y = max(geo.top() + 60, min(y, geo.top() + geo.height() - self.height() - 12))
         self.move(x, y)

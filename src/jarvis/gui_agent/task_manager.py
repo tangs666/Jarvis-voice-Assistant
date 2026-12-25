@@ -637,7 +637,7 @@ class GUITaskManager:
                         "task_id": record.task_id,
                         "step_index": step_idx,
                         "ok": passed,
-                        "summary": final_res.summary or final_res.error,
+                        "summary": (final_res.summary or final_res.error) if passed else (final_ver.reason or final_res.error or final_res.summary),
                     },
                 )
 
