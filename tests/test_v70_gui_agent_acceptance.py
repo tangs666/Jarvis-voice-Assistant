@@ -279,3 +279,21 @@ async def test_case_10_password_window_refused_zero_screenshot(tmp_path: Path) -
     sensor.capture_screen_pil.assert_not_called()
     desktop.send_hotkey.assert_not_called()
     desktop.mouse_action.assert_not_called()
+
+
+async def test_case_11_speech_soft_pause_preserves_running_task(tmp_path: Path) -> None:
+    """Speech holds the next action without cancelling the task or its redirect context."""
+    tm, _desktop, _sensor, _cdp = _build_harness(tmp_path)
+    tm._running_flag = True
+    tm.suspend_for_speech()
+    assert tm.is_running is True
+    assert tm.emergency_stop.is_stopped is False
+
+    waiter = asyncio.create_task(tm._wait_for_speech_hold())
+    await asyncio.sleep(0.06)
+    assert not waiter.done()
+    tm.finish_speech()
+    await asyncio.wait_for(waiter, timeout=1.0)
+    assert tm.is_running is True
+    assert tm.emergency_stop.is_stopped is False
+    tm._running_flag = False

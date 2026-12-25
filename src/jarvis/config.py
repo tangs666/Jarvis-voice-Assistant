@@ -68,6 +68,9 @@ class AudioConfig(BaseModel):
     vad_min_threshold: float = Field(default=0.016, ge=0.001, le=0.2)
     barge_in_threshold: float = Field(default=0.028, ge=0.005, le=0.5)
     barge_in_frames: int = Field(default=4, ge=2, le=30)
+    echo_suppression_enabled: bool = True
+    echo_similarity_threshold: float = Field(default=0.80, ge=0.5, le=1.0)
+    barge_in_min_chars: int = Field(default=2, ge=1, le=8)
     use_silero_vad: bool = True
     silero_vad_threshold: float = Field(default=0.52, ge=0.1, le=0.95)
     voiceprint_enabled: bool = False
@@ -106,6 +109,7 @@ class ASRConfig(BaseModel):
     sense_voice_model_path: str = ""
     whisper_model_size: str = "base"
     language: str = "zh"
+    num_threads: int = Field(default=0, ge=0, le=32)
 
 
 class TTSConfig(BaseModel):

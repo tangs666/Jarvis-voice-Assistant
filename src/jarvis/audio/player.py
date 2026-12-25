@@ -6,6 +6,7 @@ import io
 import queue
 import threading
 import wave
+from collections import deque
 from collections.abc import Callable
 
 import numpy as np
@@ -74,6 +75,8 @@ class AudioPlayer:
         self._stop_event = threading.Event()
         self._playing = False
         self._current_rms = 0.0
+        self._current_text = ""
+        self._recent_texts: deque[str] = deque(maxlen=4)
         self._lock = threading.Lock()
         self._stream_lock = threading.Lock()
         self._stream: object | None = None
@@ -95,6 +98,13 @@ class AudioPlayer:
     def current_rms(self) -> float:
         with self._lock:
             return self._current_rms
+
+    @property
+    def playback_text(self) -> str:
+        """Current and immediately preceding spoken text for microphone echo checks."""
+        with self._lock:
+            parts = [*self._recent_texts, self._current_text]
+        return "。".join(p for p in parts if p)
 
     @staticmethod
     def _check_output_available() -> bool:
@@ -174,6 +184,9 @@ class AudioPlayer:
         with self._lock:
             self._playing = False
             self._current_rms = 0.0
+            if self._current_text:
+                self._recent_texts.append(self._current_text)
+            self._current_text = ""
         if self._on_level:
             self._on_level(AudioFrameMetrics(rms=0.0, level=0.0, spectrum=[0.0] * 32))
 
@@ -205,6 +218,9 @@ class AudioPlayer:
                     with self._lock:
                         self._playing = False
                         self._current_rms = 0.0
+                        if self._current_text:
+                            self._recent_texts.append(self._current_text)
+                        self._current_text = ""
                     if self._on_level:
                         self._on_level(AudioFrameMetrics(rms=0.0, level=0.0, spectrum=[0.0] * 32))
                     if self._on_idle:
@@ -226,6 +242,9 @@ class AudioPlayer:
 
         with self._lock:
             self._playing = True
+            if self._current_text:
+                self._recent_texts.append(self._current_text)
+            self._current_text = clip.text
 
         pos = 0
         total = samples.size

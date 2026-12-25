@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+import threading
+import time
 from typing import Any
 
 import numpy as np
@@ -140,6 +142,7 @@ def test_recorder_barge_in_carries_speech_into_asr() -> None:
         vad_min_speech_ms=90,
         barge_in_threshold=0.032,
         barge_in_frames=5,
+        echo_suppression_enabled=False,
         use_silero_vad=False,
     )
     asr = _CaptureASR()
@@ -263,3 +266,113 @@ async def test_tts_mute_toggle_and_streaming_fast_path() -> None:
 
     orch.player.shutdown()
     store.close()
+
+
+class _BlockingASR(ASREngine):
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.calls = 0
+
+    @property
+    def name(self) -> str:
+        return "blocking_asr"
+
+    def transcribe(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
+        self.calls += 1
+        self.started.set()
+        assert self.release.wait(2.0)
+        return f"命令{self.calls}"
+
+
+class _SilentASR(ASREngine):
+    @property
+    def name(self) -> str:
+        return "silent_asr"
+
+    def transcribe(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
+        return ""
+
+
+def _fast_duplex_recorder(asr: ASREngine, transcripts: list[str]) -> AudioRecorder:
+    rec = AudioRecorder(
+        AudioConfig(
+            vad_silence_ms=150,
+            vad_preroll_ms=30,
+            vad_min_speech_ms=40,
+            min_threshold=0.01,
+            use_silero_vad=False,
+        ),
+        asr,
+        on_transcript=transcripts.append,
+        is_speaking_fn=lambda: False,
+    )
+    rec._ensure_transcription_worker()
+    return rec
+
+
+def _feed_one_utterance(rec: AudioRecorder, speech: np.ndarray, quiet: np.ndarray) -> None:
+    for _ in range(4):
+        rec._process_frame_once(speech)
+    for _ in range(7):
+        rec._process_frame_once(quiet)
+
+
+def test_asr_worker_keeps_capture_responsive_and_invalidates_stale_results() -> None:
+    block = 480
+    t = np.arange(block, dtype=np.float32) / 16000
+    speech = 0.12 * np.sin(2 * np.pi * 320.0 * t)
+    quiet = np.zeros(block, dtype=np.float32)
+
+    transcripts: list[str] = []
+    asr = _BlockingASR()
+    rec = _fast_duplex_recorder(asr, transcripts)
+    _feed_one_utterance(rec, speech, quiet)
+    assert asr.started.wait(1.0)
+
+    # The first ASR call is blocked; a second complete utterance must still be
+    # segmented and queued by the audio consumer instead of being dropped inline.
+    _feed_one_utterance(rec, speech, quiet)
+    assert asr.calls == 1
+    assert rec.pending_transcriptions == 1
+    asr.release.set()
+    deadline = time.monotonic() + 1.0
+    while len(transcripts) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert transcripts == ["命令1", "命令2"]
+    rec.stop()
+
+    # A result that finishes after listening stops belongs to the old generation
+    # and must not become a new user command.
+    stale_transcripts: list[str] = []
+    stale_asr = _BlockingASR()
+    stale = _fast_duplex_recorder(stale_asr, stale_transcripts)
+    _feed_one_utterance(stale, speech, quiet)
+    assert stale_asr.started.wait(1.0)
+    stale.stop()
+    stale_asr.release.set()
+    stale._utterance_queue.join()
+    assert stale_transcripts == []
+
+
+def test_task_speech_emits_soft_pause_and_resume_grace() -> None:
+    block = 480
+    t = np.arange(block, dtype=np.float32) / 16000
+    speech = 0.12 * np.sin(2 * np.pi * 320.0 * t)
+    quiet = np.zeros(block, dtype=np.float32)
+    calls: list[str] = []
+    rec = AudioRecorder(
+        AudioConfig(
+            vad_silence_ms=150,
+            vad_preroll_ms=30,
+            vad_min_speech_ms=40,
+            use_silero_vad=False,
+        ),
+        _SilentASR(),
+        on_speech_start=lambda: calls.append("start"),
+        on_speech_end=lambda: calls.append("end"),
+        is_speaking_fn=lambda: False,
+        is_task_active_fn=lambda: True,
+    )
+    _feed_one_utterance(rec, speech, quiet)
+    assert calls == ["start", "end"]

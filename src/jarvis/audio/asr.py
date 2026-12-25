@@ -306,6 +306,15 @@ class NullASR(ASREngine):
 
 
 def create_asr_engine(config: ASRConfig, sample_rate: int = 16000) -> ASREngine:
+    def _thread_count() -> int:
+        if config.num_threads > 0:
+            return config.num_threads
+        try:
+            available = len(os.sched_getaffinity(0))
+        except (AttributeError, OSError):
+            available = os.cpu_count() or 2
+        return max(1, min(4, available))
+
     engine = config.engine
     if engine == "disabled":
         return NullASR()
@@ -320,7 +329,9 @@ def create_asr_engine(config: ASRConfig, sample_rate: int = 16000) -> ASREngine:
             if name == "sense_voice":
                 found = _find_sense_voice_files(getattr(config, "sense_voice_model_path", ""))
                 if found is not None:
-                    return SenseVoiceASR(found[0], found[1], language=config.language or "zh")
+                    return SenseVoiceASR(
+                        found[0], found[1], language=config.language or "zh", num_threads=_thread_count()
+                    )
             if name == "faster_whisper":
                 return FasterWhisperASR(config.whisper_model_size, config.language)
             if name == "vosk":

@@ -44,6 +44,7 @@ gui-ocr = [
     "opencv-python-headless>=4.9",
 ]
 voice = [
+    "sherpa-onnx>=1.12.17,<3",
     "faster-whisper>=1.0",
     "vosk>=0.3.45",
     "SpeechRecognition>=3.10",

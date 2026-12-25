@@ -169,6 +169,8 @@ class GUITaskManager:
         self._approved_apps: set[str] = set()
         self._last_task_summary: str = ""
         self._running_flag = False
+        self._speech_active = False
+        self._speech_hold_until = 0.0
 
     def update_config(self, config: AppConfig, llm: LLMProvider | None = None) -> None:
         self.config = config
@@ -237,7 +239,40 @@ class GUITaskManager:
             return
         self.emergency_stop.trigger(reason or "已暂停，你接管了")
 
+    def suspend_for_speech(self) -> None:
+        """Soft-pause the next action while keeping the running task redirectable."""
+        if not self._running_flag:
+            return
+        with self._state_lock:
+            self._speech_active = True
+            self._speech_hold_until = float("inf")
+
+    def finish_speech(self) -> None:
+        """Allow a short ASR/correction grace period before automatic continuation."""
+        with self._state_lock:
+            if not self._speech_active:
+                return
+            self._speech_active = False
+            self._speech_hold_until = time.monotonic() + 0.35
+
+    def _clear_speech_hold(self) -> None:
+        with self._state_lock:
+            self._speech_active = False
+            self._speech_hold_until = 0.0
+
+    async def _wait_for_speech_hold(self) -> None:
+        while self._running_flag:
+            with self._state_lock:
+                if self._speech_active:
+                    delay = 0.05
+                else:
+                    delay = self._speech_hold_until - time.monotonic()
+            if delay <= 0:
+                return
+            await asyncio.sleep(min(0.05, max(0.01, delay)))
+
     def pause(self, reason: str = "已暂停") -> dict[str, Any]:
+        self._clear_speech_hold()
         self.emergency_stop.trigger(reason)
         return self.status()
 
@@ -272,6 +307,7 @@ class GUITaskManager:
         cleaned = (text or "").strip()
         if not cleaned:
             return ""
+        self._clear_speech_hold()
 
         # 1. Replay query
         if self.is_replay_query(cleaned):
@@ -423,6 +459,7 @@ class GUITaskManager:
 
     async def _run_steps_plan(self, plan: ActionPlan, *, external_token: CancellationToken | None = None) -> str:
         self.emergency_stop.reset()
+        self._clear_speech_hold()
         self._running_flag = True
         self._pending_correction = None
         record = TaskRecord(goal=plan.goal, status=TaskStatus.RUNNING, plan=plan, total_steps=len(plan.steps))
@@ -434,6 +471,7 @@ class GUITaskManager:
 
     async def run_goal(self, goal: str, *, external_token: CancellationToken | None = None) -> str:
         self.emergency_stop.reset()
+        self._clear_speech_hold()
         self._running_flag = True
         self._pending_correction = None
         record = TaskRecord(goal=goal, status=TaskStatus.RUNNING)
@@ -566,6 +604,9 @@ class GUITaskManager:
                     return self.emergency_stop.reason or "已暂停"
 
                 action = self._remaining_steps[0]
+                await self._wait_for_speech_hold()
+                if self._pending_correction or self.emergency_stop.is_stopped:
+                    continue
                 ctx = ExecutionContext(
                     token=self._active_token,
                     browser_mode=plan.browser_mode,

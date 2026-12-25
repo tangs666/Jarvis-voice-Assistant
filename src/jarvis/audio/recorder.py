@@ -6,8 +6,10 @@ import queue
 import re
 import threading
 import time
+import unicodedata
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -18,6 +20,15 @@ from jarvis.config import AudioConfig
 
 _ECHO_FILLERS = frozenset({"吧", "啊", "嗯", "哦", "呢", "的", "了", "呵", "哈", "唔", "额"})
 _REPEATED_STOP_RE = re.compile(r"^(?:停|听一听|停一下|别说|不要说|别念|安静|闭嘴|打住|暂停|停止|算了|stop)+[啊呀吧啦了]*$", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class _UtteranceJob:
+    audio: np.ndarray
+    generation: int
+    from_ptt: bool = False
+    during_playback: bool = False
+    barge_in_confirmed: bool = False
 
 
 def is_interrupt_only_command(text: str, interrupt_keywords: list[str]) -> bool:
@@ -38,6 +49,29 @@ def is_interrupt_only_command(text: str, interrupt_keywords: list[str]) -> bool:
     return False
 
 
+def _normalize_echo_text(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text or "").lower()
+    return "".join(ch for ch in normalized if ch.isalnum())
+
+
+def is_tts_echo(text: str, reference: str, *, threshold: float = 0.80) -> bool:
+    """Conservative transcript gate inspired by AnyDive's SpeechTurn echo check."""
+    value = _normalize_echo_text(text)
+    reply = _normalize_echo_text(reference)
+    if not value:
+        return True
+    if not reply:
+        return False
+    if value in reply:
+        return True
+    if len(value) < 5:
+        return value in _ECHO_FILLERS
+    if len(value) == 1:
+        return False
+    matches = sum(value[i - 1 : i + 1] in reply for i in range(1, len(value)))
+    return matches >= (len(value) - 1) * threshold
+
+
 class AudioRecorder:
     """Captures mic audio via sounddevice, runs VAD, and dispatches transcribed utterances."""
 
@@ -49,10 +83,13 @@ class AudioRecorder:
         on_level: Callable[[AudioFrameMetrics], None] | None = None,
         on_transcript: Callable[[str], None] | None = None,
         on_barge_in: Callable[[str], None] | None = None,
+        on_speech_start: Callable[[], None] | None = None,
+        on_speech_end: Callable[[], None] | None = None,
         on_status: Callable[[str], None] | None = None,
         on_log: Callable[[str, str], None] | None = None,
         is_speaking_fn: Callable[[], bool] | None = None,
         playback_rms_fn: Callable[[], float] | None = None,
+        playback_text_fn: Callable[[], str] | None = None,
         enable_energy_barge_in: bool = True,
         voiceprint: VoiceprintVerifier | None = None,
         on_voiceprint_event: Callable[[dict], None] | None = None,
@@ -67,10 +104,13 @@ class AudioRecorder:
         self._on_level = on_level
         self._on_transcript = on_transcript
         self._on_barge_in = on_barge_in
+        self._on_speech_start = on_speech_start
+        self._on_speech_end = on_speech_end
         self._on_status = on_status
         self._on_log = on_log
         self._is_speaking_fn = is_speaking_fn
         self._playback_rms_fn = playback_rms_fn
+        self._playback_text_fn = playback_text_fn
         self._enable_energy_barge_in = enable_energy_barge_in
         self._voiceprint = voiceprint
         self._on_voiceprint_event = on_voiceprint_event
@@ -92,6 +132,9 @@ class AudioRecorder:
         self._listening = False
         self._was_in_speech = False
         self._was_speaking = False
+        self._playback_capture_active = False
+        self._playback_barge_confirmed = False
+        self._task_speech_active = False
         self._last_speaking_end_ts = 0.0
         self._last_barge_in_ts = 0.0
         self._speaking_mic_floor = 0.012
@@ -102,6 +145,12 @@ class AudioRecorder:
         self._ptt_lock = threading.Lock()
         self._stream = None
         self._worker: threading.Thread | None = None
+        # ASR runs outside the audio callback/consumer. A bounded queue keeps a slow
+        # recognizer from building an ever-growing backlog of stale voice commands.
+        self._generation = 0
+        self._utterance_queue: queue.Queue[_UtteranceJob] = queue.Queue(maxsize=8)
+        self._utterance_worker: threading.Thread | None = None
+        self._utterance_dropped = 0
 
     def _build_vad(self, config: AudioConfig) -> AdaptiveVAD | SileroVAD:
         if getattr(config, "use_silero_vad", True) and config.sample_rate == 16000:
@@ -211,13 +260,7 @@ class AudioRecorder:
             if self._on_log:
                 self._on_log("⚡ 空格松开，正在识别...", "INFO")
             utterance = np.concatenate(frames)
-            threading.Thread(
-                target=self._finish_utterance,
-                args=(utterance,),
-                kwargs={"from_ptt": True},
-                daemon=True,
-                name="JarvisPTTTranscribe",
-            ).start()
+            self._dispatch_utterance(utterance, from_ptt=True)
         elif self._on_status:
             self._on_status("待命聆听中...")
         return True
@@ -234,6 +277,82 @@ class AudioRecorder:
 
     def set_asr(self, asr: ASREngine) -> None:
         self.asr = asr
+
+    @property
+    def pending_transcriptions(self) -> int:
+        return self._utterance_queue.qsize()
+
+    @property
+    def dropped_transcriptions(self) -> int:
+        return self._utterance_dropped
+
+    def _ensure_transcription_worker(self) -> None:
+        if self._utterance_worker is not None and self._utterance_worker.is_alive():
+            return
+        self._utterance_worker = threading.Thread(
+            target=self._transcription_loop,
+            daemon=True,
+            name="JarvisASRWorker",
+        )
+        self._utterance_worker.start()
+
+    def _transcription_loop(self) -> None:
+        while True:
+            job = self._utterance_queue.get()
+            try:
+                if job.generation == self._generation:
+                    self._finish_utterance(
+                        job.audio,
+                        from_ptt=job.from_ptt,
+                        during_playback=job.during_playback,
+                        generation=job.generation,
+                        barge_in_confirmed=job.barge_in_confirmed,
+                    )
+            except Exception as exc:
+                if self._on_log:
+                    self._on_log(f"语音识别后台任务错误: {exc}", "WARN")
+            finally:
+                self._utterance_queue.task_done()
+
+    def _dispatch_utterance(
+        self,
+        utterance: np.ndarray,
+        *,
+        from_ptt: bool,
+        during_playback: bool = False,
+        barge_in_confirmed: bool = False,
+    ) -> None:
+        # Direct frame injection in unit tests remains deterministic. Real capture
+        # always starts the worker in start(), so ASR never blocks mic consumption.
+        if not from_ptt and (self._utterance_worker is None or not self._utterance_worker.is_alive()):
+            self._finish_utterance(
+                utterance,
+                from_ptt=False,
+                during_playback=during_playback,
+                barge_in_confirmed=barge_in_confirmed,
+            )
+            return
+
+        self._ensure_transcription_worker()
+        job = _UtteranceJob(
+            audio=utterance,
+            generation=self._generation,
+            from_ptt=from_ptt,
+            during_playback=during_playback,
+            barge_in_confirmed=barge_in_confirmed,
+        )
+        try:
+            self._utterance_queue.put_nowait(job)
+        except queue.Full:
+            try:
+                self._utterance_queue.get_nowait()
+                self._utterance_queue.task_done()
+                self._utterance_dropped += 1
+            except queue.Empty:
+                pass
+            self._utterance_queue.put_nowait(job)
+            if self._on_log:
+                self._on_log("识别速度落后于说话速度，已丢弃最旧的语音片段。", "WARN")
 
     def start(self) -> bool:
         if self._running:
@@ -277,6 +396,8 @@ class AudioRecorder:
                 callback=_callback,
             )
             self._stream.start()
+            self._generation += 1
+            self._ensure_transcription_worker()
             self._worker = threading.Thread(target=self._loop, daemon=True, name="JarvisAudioRecorder")
             self._worker.start()
             if self._on_log:
@@ -293,6 +414,16 @@ class AudioRecorder:
     def stop(self) -> None:
         self._listening = False
         self._running = False
+        self._generation += 1
+        self._finish_task_speech()
+        self._clear_playback_capture()
+        self._vad.reset()
+        while True:
+            try:
+                self._utterance_queue.get_nowait()
+                self._utterance_queue.task_done()
+            except queue.Empty:
+                break
         if self._stream is not None:
             try:
                 self._stream.stop()
@@ -330,22 +461,58 @@ class AudioRecorder:
         preroll_len = max(1, config.vad_preroll_ms // max(10, config.block_ms))
         self._barge_preroll = deque(self._barge_preroll, maxlen=preroll_len)
 
+    def _playback_text(self) -> str:
+        if self._playback_text_fn is None:
+            return ""
+        try:
+            return self._playback_text_fn()
+        except Exception:
+            return ""
+
+    def _is_playback_echo(self, text: str) -> bool:
+        return is_tts_echo(
+            text,
+            self._playback_text(),
+            threshold=getattr(self.config, "echo_similarity_threshold", 0.80),
+        )
+
+    def _confirm_playback_barge(self, reason: str = "voice_barge_in") -> None:
+        if self._playback_barge_confirmed:
+            return
+        self._playback_barge_confirmed = True
+        self._last_barge_in_ts = time.monotonic()
+        self.asr.reset_stream()
+        if self._on_barge_in:
+            self._on_barge_in(reason)
+        if self._on_status:
+            self._on_status("⚡ 已打断，继续聆听...")
+
+    def _clear_playback_capture(self) -> None:
+        self._playback_capture_active = False
+        self._playback_barge_confirmed = False
+        self._barge_loud_frames = 0
+        self._barge_loud_buffer.clear()
+        self._barge_preroll.clear()
+
+    def _finish_task_speech(self) -> None:
+        if self._task_speech_active:
+            self._task_speech_active = False
+            if self._on_speech_end:
+                self._on_speech_end()
+
     def _handle_speaking_frame(self, frame: np.ndarray) -> bool:
-        """Monitor mic during TTS playback. Returns True if frame triggered voice barge-in."""
+        """Collect a possible interruption without treating speaker echo as a command."""
+        partial = ""
         if self.asr.supports_streaming_partial:
             partial = self.asr.feed_partial(frame, self.config.sample_rate)
             if partial and any(kw.lower() in partial.lower() for kw in self.config.interrupt_keywords):
-                self.asr.reset_stream()
-                self._barge_loud_frames = 0
-                self._barge_loud_buffer.clear()
-                self._barge_preroll.clear()
-                if self._on_barge_in:
-                    self._on_barge_in(f"voice_keyword:{partial}")
-                return False
+                self._playback_capture_active = True
+                self._confirm_playback_barge(f"voice_keyword:{partial}")
+                return True
 
         if self._enable_energy_barge_in:
             rms = float(np.sqrt(np.mean(frame * frame)))
-            # Adaptive mic-side floor (ignores huge digital playback_rms that previously blocked barge-in)
+            # Mic-side floor remains independent from the digital playback RMS.
             dynamic_thr = min(0.060, max(self.config.barge_in_threshold, self._speaking_mic_floor * 1.85 + 0.010))
             if rms >= dynamic_thr:
                 self._barge_loud_frames += 1
@@ -357,15 +524,26 @@ class AudioRecorder:
                     self._barge_preroll.clear()
                     self._vad.seed_speech(carry)
                     self._was_in_speech = True
-                    self._last_barge_in_ts = time.monotonic()
-                    if self._on_barge_in:
-                        self._on_barge_in("voice_barge_in")
-                    if self._on_status:
-                        self._on_status("⚡ 已打断，继续聆听...")
+                    self._playback_capture_active = True
+
+                    echo_guard = getattr(self.config, "echo_suppression_enabled", True)
+                    min_chars = getattr(self.config, "barge_in_min_chars", 2)
+                    if echo_guard:
+                        # Energy creates a candidate only. Vosk can confirm a human
+                        # interruption from a non-echo partial; final ASR is the fallback.
+                        if (
+                            len(_normalize_echo_text(partial)) >= min_chars
+                            and not self._is_playback_echo(partial)
+                        ):
+                            self._confirm_playback_barge()
+                        elif self._on_status:
+                            self._on_status("🎙️ 正在确认你的插话...")
+                    else:
+                        self._confirm_playback_barge()
                     return True
                 return False
 
-            # Update mic-side noise/echo floor slowly on non-barge frames
+            # Update mic-side noise/echo floor slowly on non-barge frames.
             self._speaking_mic_floor = min(0.038, self._speaking_mic_floor * 0.88 + rms * 0.12)
             if self._barge_loud_buffer:
                 for prev in self._barge_loud_buffer:
@@ -376,8 +554,18 @@ class AudioRecorder:
         self._barge_preroll.append(frame.copy())
         return False
 
-    def _finish_utterance(self, utterance: np.ndarray, *, from_ptt: bool = False) -> None:
+    def _finish_utterance(
+        self,
+        utterance: np.ndarray,
+        *,
+        from_ptt: bool = False,
+        during_playback: bool = False,
+        generation: int | None = None,
+        barge_in_confirmed: bool = False,
+    ) -> None:
         if utterance.size == 0:
+            return
+        if generation is not None and generation != self._generation:
             return
         # Voiceprint enrollment workflow (captures 3 real sentences, skips LLM)
         if not from_ptt and self._voiceprint is not None and self._voiceprint.is_enrolling:
@@ -410,11 +598,30 @@ class AudioRecorder:
                 self._on_log(f"语音识别错误: {exc}", "WARN")
             text = ""
         asr_ms = round((time.perf_counter() - t0) * 1000.0)
+        if generation is not None and generation != self._generation:
+            return
 
         if text and is_noise_hallucination(text, self._language):
             if self._on_status:
                 self._on_status("待命聆听中...")
             return
+
+        interrupt_only = bool(text and is_interrupt_only_command(text, self.config.interrupt_keywords))
+        if during_playback and text:
+            if (
+                getattr(self.config, "echo_suppression_enabled", True)
+                and not interrupt_only
+                and self._is_playback_echo(text)
+            ):
+                if self._on_status:
+                    self._on_status("已忽略扬声器回声，继续播报...")
+                return
+            if not barge_in_confirmed and not interrupt_only:
+                self._last_barge_in_ts = time.monotonic()
+                if self._on_barge_in:
+                    self._on_barge_in(f"voice_confirmed:{text[:24]}")
+                if self._on_status:
+                    self._on_status("⚡ 已确认你的插话，停止播报...")
 
         if not from_ptt:
             now = time.monotonic()
@@ -430,7 +637,7 @@ class AudioRecorder:
                         self._on_status("待命聆听中...")
                     return
 
-        if text and is_interrupt_only_command(text, self.config.interrupt_keywords):
+        if interrupt_only:
             if self._on_barge_in:
                 self._on_barge_in(f"voice_stop:{text}")
             if self._on_status:
@@ -505,22 +712,37 @@ class AudioRecorder:
             return
 
         speaking_now = bool(self._is_speaking_fn and self._is_speaking_fn())
-        if speaking_now:
+        if speaking_now and not self._playback_capture_active:
             if not self._was_speaking:
                 self._speaking_mic_floor = min(self._speaking_mic_floor, 0.015)
             self._was_speaking = True
             triggered = self._handle_speaking_frame(frame)
             if not triggered:
                 return
-            # Interrupting frames were already seeded into VAD.
+            # The candidate frames are seeded into VAD even when echo confirmation
+            # is still pending and playback has not yet been stopped.
             self._was_speaking = False
             return
+
+        if self._playback_capture_active and not self._playback_barge_confirmed:
+            if self.asr.supports_streaming_partial:
+                partial = self.asr.feed_partial(frame, self.config.sample_rate)
+                normalized = _normalize_echo_text(partial)
+                is_stop = partial and any(kw.lower() in partial.lower() for kw in self.config.interrupt_keywords)
+                if is_stop or (
+                    len(normalized) >= getattr(self.config, "barge_in_min_chars", 2)
+                    and not self._is_playback_echo(partial)
+                ):
+                    reason = f"voice_keyword:{partial}" if is_stop else "voice_barge_in"
+                    self._confirm_playback_barge(reason)
 
         if self._was_speaking:
             self._was_speaking = False
             self._last_speaking_end_ts = time.monotonic()
 
-        if self._barge_loud_frames or self._barge_loud_buffer or self._barge_preroll:
+        if not self._playback_capture_active and (
+            self._barge_loud_frames or self._barge_loud_buffer or self._barge_preroll
+        ):
             self._barge_loud_frames = 0
             self._barge_loud_buffer.clear()
             self._barge_preroll.clear()
@@ -534,12 +756,34 @@ class AudioRecorder:
             self._was_in_speech = True
             if self._on_status:
                 self._on_status("🎙️ 正在聆听你的说话...")
+            task_active = bool(self._is_task_active_fn and self._is_task_active_fn())
+            if (
+                task_active
+                and not speaking_now
+                and not self._playback_capture_active
+                and not self._task_speech_active
+            ):
+                self._task_speech_active = True
+                if self._on_speech_start:
+                    self._on_speech_start()
 
         if utterance is not None and utterance.size > 0:
             self._was_in_speech = False
-            self._finish_utterance(utterance, from_ptt=False)
-        elif not self._vad.is_speaking and self._was_in_speech:
+            self._finish_task_speech()
+            during_playback = self._playback_capture_active
+            confirmed = self._playback_barge_confirmed
+            self._dispatch_utterance(
+                utterance,
+                from_ptt=False,
+                during_playback=during_playback,
+                barge_in_confirmed=confirmed,
+            )
+            self._clear_playback_capture()
+        elif not self._vad.is_speaking:
             self._was_in_speech = False
+            self._finish_task_speech()
+            if self._playback_capture_active:
+                self._clear_playback_capture()
 
     def _loop(self) -> None:
         while self._running:

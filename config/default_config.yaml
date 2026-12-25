@@ -41,6 +41,9 @@ audio:
   vad_min_threshold: 0.016
   barge_in_threshold: 0.028
   barge_in_frames: 4
+  echo_suppression_enabled: true
+  echo_similarity_threshold: 0.80
+  barge_in_min_chars: 2
   use_silero_vad: true
   silero_vad_threshold: 0.52
   voiceprint_enabled: false
@@ -77,6 +80,7 @@ asr:
   vosk_model_path: ""
   whisper_model_size: base
   language: zh
+  num_threads: 0
 
 tts:
   engine: auto

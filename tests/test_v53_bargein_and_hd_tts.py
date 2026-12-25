@@ -11,7 +11,7 @@ import pytest
 
 from jarvis.audio.asr import ASREngine
 from jarvis.audio.player import resample_pcm
-from jarvis.audio.recorder import AudioRecorder, is_interrupt_only_command
+from jarvis.audio.recorder import AudioRecorder, is_interrupt_only_command, is_tts_echo
 from jarvis.audio.tts import _find_sherpa_tts_dir, create_tts_engine
 from jarvis.config import AudioConfig, TTSConfig
 
@@ -37,6 +37,7 @@ def test_barge_in_triggers_under_loud_digital_playback() -> None:
         block_ms=30,
         barge_in_threshold=0.022,
         barge_in_frames=3,
+        echo_suppression_enabled=False,
     )
     speaking = {"active": True}
     barge_reasons: list[str] = []
@@ -139,3 +140,139 @@ async def test_resample_pcm_and_hd_matcha_tts() -> None:
     assert sr >= 22050, f"Expected HD >=22050 Hz WAV, got {sr} Hz"
     assert dt_ms < 1000.0, f"Expected <1000ms warm synthesis, got {dt_ms:.1f}ms"
     await engine.aclose()
+
+
+class _PartialASR(_SeqASR):
+    def __init__(self, partial: str, final: str) -> None:
+        super().__init__([final])
+        self.partial = partial
+
+    @property
+    def supports_streaming_partial(self) -> bool:
+        return True
+
+    def feed_partial(self, audio: np.ndarray, sample_rate: int = 16000) -> str:
+        return self.partial
+
+    def reset_stream(self) -> None:
+        return None
+
+
+def _echo_guard_config() -> AudioConfig:
+    return AudioConfig(
+        sample_rate=16000,
+        block_ms=30,
+        vad_silence_ms=150,
+        vad_preroll_ms=60,
+        vad_min_speech_ms=90,
+        barge_in_threshold=0.022,
+        barge_in_frames=3,
+        echo_suppression_enabled=True,
+        use_silero_vad=False,
+    )
+
+
+def _feed_candidate_and_silence(rec: AudioRecorder) -> None:
+    block = 480
+    t = np.arange(block, dtype=np.float32) / 16000
+    speech = 0.06 * np.sin(2 * np.pi * 300.0 * t)
+    quiet = np.zeros(block, dtype=np.float32)
+    rec._process_frame_once(quiet)
+    for _ in range(3):
+        rec._process_frame_once(speech)
+    for _ in range(8):
+        rec._process_frame_once(quiet)
+
+
+def test_echo_transcript_does_not_interrupt_or_become_a_command() -> None:
+    text = "你好呀，我是贾维斯，正在为你播报。"
+    speaking = {"active": True}
+    reasons: list[str] = []
+    transcripts: list[str] = []
+    rec = AudioRecorder(
+        _echo_guard_config(),
+        _SeqASR([text]),
+        on_barge_in=reasons.append,
+        on_transcript=transcripts.append,
+        is_speaking_fn=lambda: speaking["active"],
+        playback_text_fn=lambda: text,
+    )
+    _feed_candidate_and_silence(rec)
+    assert reasons == []
+    assert transcripts == []
+    assert speaking["active"] is True
+
+
+def test_final_stop_command_interrupts_without_creating_a_new_turn() -> None:
+    speaking = {"active": True}
+    reasons: list[str] = []
+    transcripts: list[str] = []
+
+    def _interrupt(reason: str) -> None:
+        reasons.append(reason)
+        speaking["active"] = False
+
+    rec = AudioRecorder(
+        _echo_guard_config(),
+        _SeqASR(["停一下"]),
+        on_barge_in=_interrupt,
+        on_transcript=transcripts.append,
+        is_speaking_fn=lambda: speaking["active"],
+        playback_text_fn=lambda: "你好呀，我是贾维斯，正在为你播报。",
+    )
+    _feed_candidate_and_silence(rec)
+    assert reasons == ["voice_stop:停一下"]
+    assert transcripts == []
+    assert speaking["active"] is False
+
+
+def test_non_echo_final_confirms_barge_in_before_submitting() -> None:
+    speaking = {"active": True}
+    reasons: list[str] = []
+    transcripts: list[str] = []
+
+    def _interrupt(reason: str) -> None:
+        reasons.append(reason)
+        speaking["active"] = False
+
+    rec = AudioRecorder(
+        _echo_guard_config(),
+        _SeqASR(["改成搜索今天天气"]),
+        on_barge_in=_interrupt,
+        on_transcript=transcripts.append,
+        is_speaking_fn=lambda: speaking["active"],
+        playback_text_fn=lambda: "你好呀，我是贾维斯，正在为你播报。",
+    )
+    _feed_candidate_and_silence(rec)
+    assert len(reasons) == 1 and reasons[0].startswith("voice_confirmed:")
+    assert transcripts == ["改成搜索今天天气"]
+    assert speaking["active"] is False
+
+
+def test_non_echo_partial_interrupts_before_final_asr() -> None:
+    speaking = {"active": True}
+    reasons: list[str] = []
+    transcripts: list[str] = []
+
+    def _interrupt(reason: str) -> None:
+        reasons.append(reason)
+        speaking["active"] = False
+
+    rec = AudioRecorder(
+        _echo_guard_config(),
+        _PartialASR("打开", "打开浏览器"),
+        on_barge_in=_interrupt,
+        on_transcript=transcripts.append,
+        is_speaking_fn=lambda: speaking["active"],
+        playback_text_fn=lambda: "你好呀，我是贾维斯。",
+    )
+    _feed_candidate_and_silence(rec)
+    assert reasons == ["voice_barge_in"]
+    assert transcripts == ["打开浏览器"]
+
+
+def test_echo_similarity_tolerates_small_asr_errors() -> None:
+    reference = "你好呀我是贾维斯正在为你播报今天的内容"
+    assert is_tts_echo("你好呀我是贾维斯正在为你播报今天的内容", reference)
+    assert is_tts_echo("你好呀我是贾维斯正在为你播报今天内容", reference)
+    assert not is_tts_echo("不要播报了改成搜索天气", reference)
