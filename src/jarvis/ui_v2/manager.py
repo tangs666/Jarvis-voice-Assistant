@@ -34,6 +34,7 @@ class _QtBusRelay(QObject):
     """Thread-safe signal relay from EventBus background threads to the Qt UI thread."""
 
     busEvent = Signal(object)
+    collapseToOrb = Signal()
 
 
 class JarvisV2UIManager:
@@ -97,10 +98,8 @@ class JarvisV2UIManager:
             self.dashboard = DashboardWindow(
                 self._dashboard_url,
                 profile=self.profile,
-                on_hidden=lambda: print(
-                    "[Jarvis UI v2] 主面板已收起到悬浮球。双击悬浮球点「主面板 / 设置」或右键悬浮球可随时重新打开。",
-                    flush=True,
-                ),
+                on_shown=self._on_dashboard_shown,
+                on_hidden=self._on_dashboard_hidden,
             )
 
         self._saved_vis: tuple[bool, bool, bool, bool] | None = None
@@ -113,20 +112,44 @@ class JarvisV2UIManager:
         )
         self._relay = _QtBusRelay()
         self._relay.busEvent.connect(self._handle_bus_event, Qt.ConnectionType.QueuedConnection)
+        self._relay.collapseToOrb.connect(self.collapse_to_orb, Qt.ConnectionType.QueuedConnection)
         self._unsub = self.events.subscribe(None, self._relay.busEvent.emit)
 
         if show_on_init:
-            self.orb.show()
             self.overlay.show()
             if show_dashboard_on_init and self.dashboard is not None:
+                self.orb.hide()
+                self.console.hide()
                 self.dashboard.show_and_focus()
+            else:
+                self.orb.show()
+
+    def _on_dashboard_shown(self) -> None:
+        """Mutual exclusion: never let the floating orb or console block the big dashboard."""
+        self.console.hide()
+        self.orb.hide()
+
+    def _on_dashboard_hidden(self) -> None:
+        """Restore the floating orb immediately when the big dashboard is closed or minimized."""
+        self.orb.show()
+        self.orb.yield_zorder()
+        print(
+            "[Jarvis UI v2] 主面板已收起到悬浮球。双击悬浮球点「主面板 / 设置」或右键悬浮球可随时重新打开。",
+            flush=True,
+        )
+
+    def collapse_to_orb(self) -> None:
+        if self.dashboard is not None and self.dashboard.isVisible():
+            self.dashboard.hide()
+        self._on_dashboard_hidden()
 
     def toggle_dashboard(self) -> None:
         if self.dashboard is None:
             return
         if self.dashboard.isVisible():
-            self.dashboard.hide()
+            self.collapse_to_orb()
         else:
+            self._on_dashboard_shown()
             self.dashboard.show_and_focus()
 
     def quit_app(self) -> None:
@@ -408,6 +431,7 @@ def run_pyside6_ui(*, mic_test: bool = False) -> int:
         dashboard_url=server.url,
         show_dashboard_on_init=not mic_test,
     )
+    server.on_collapse_to_orb = ui._relay.collapseToOrb.emit
     app.aboutToQuit.connect(lambda: ui.dashboard.allow_real_close() if ui.dashboard is not None else None)
     if mic_test:
         ui.set_mic_test_mode(True)

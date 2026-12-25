@@ -234,6 +234,14 @@ class ActionExecutor:
         if act == ActionType.OPEN_URL:
             target = action.url or action.target
             query = str(action.value or action.text or "")
+            if (target or "").strip().lower() in ("抖音", "douyin", "快手", "kuaishou") and action.meta.get("prefer_native", True):
+                return await self.video.open_and_search(
+                    target,
+                    query=query,
+                    mode=ctx.browser_mode,
+                    prefer_native=True,
+                    token=ctx.token,
+                )
             return await self.browser.open_url(target, search_query=query, mode=ctx.browser_mode, token=ctx.token)
 
         if act == ActionType.BROWSER_TAB:
@@ -245,7 +253,7 @@ class ActionExecutor:
             return await self.browser.read_top_results(query=query, count=count, mode=ctx.browser_mode, token=ctx.token)
 
         if act == ActionType.CHAT_DRAFT:
-            return await self.chat.draft_message(action.app or "微信", action.contact, action.text, token=ctx.token)
+            return await self.chat.draft_message(action.app, action.contact, action.text, token=ctx.token)
 
         if act == ActionType.CHAT_SEND:
             return await self.chat.confirm_send(token=ctx.token)

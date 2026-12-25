@@ -164,15 +164,22 @@ class AppWhitelistGuard:
         self._normalized = expanded
 
     def is_allowed(self, app_or_process: str) -> bool:
-        """Strictly match app name or executable stem against whitelist (NO loose substring bypass)."""
+        """Strictly match app name, executable stem, or 'Title (proc.exe)' against whitelist."""
         raw = (app_or_process or "").strip().lower()
         if not raw:
             return True
-        # Normalize file path to basename (e.g. C:\...\msedge.exe -> msedge.exe)
-        base = Path(raw.replace("\\", "/")).name.lower()
-        stem = base.removesuffix(".exe")
-        if raw in self._normalized or base in self._normalized or stem in self._normalized:
-            return True
+        candidates: list[str] = [raw]
+        m = re.match(r"^(.+?)\s*[（(]([^()（）]+)[)）]\s*$", raw)
+        if m:
+            candidates.append(m.group(1).strip())
+            candidates.append(m.group(2).strip())
+        for cand in candidates:
+            if not cand:
+                continue
+            base = Path(cand.replace("\\", "/")).name.lower()
+            stem = base.removesuffix(".exe")
+            if cand in self._normalized or base in self._normalized or stem in self._normalized:
+                return True
         return False
 
 

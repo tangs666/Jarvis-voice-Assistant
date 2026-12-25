@@ -212,12 +212,28 @@ class ChatAdapter:
 
     def _find_input_via_uia(self, hwnd: int) -> tuple[int, int] | None:
         controls = self.sensor.read_uia_controls(hwnd=hwnd, max_controls=60, max_depth=5)
-        # Prefer EditControl / DocumentControl located in the lower half (chat composer)
-        edits = [
-            c
-            for c in controls
-            if not c.is_password and c.rect is not None and c.control_type in ("EditControl", "DocumentControl")
-        ]
+        # Prefer EditControl / DocumentControl located in the lower half (NEVER top search bar!)
+        win_top = 0
+        win_h = 0
+        if self._is_real_hwnd(hwnd):
+            try:
+                from ctypes import wintypes
+
+                rect = wintypes.RECT()
+                if ctypes.windll.user32.GetWindowRect(int(hwnd), ctypes.byref(rect)):
+                    win_top = int(rect.top)
+                    win_h = max(1, int(rect.bottom - rect.top))
+            except Exception:
+                win_h = 0
+        edits = []
+        for c in controls:
+            if c.is_password or c.rect is None or c.control_type not in ("EditControl", "DocumentControl"):
+                continue
+            if win_h > 0:
+                cy = (c.rect[1] + c.rect[3]) / 2.0
+                if (cy - win_top) / win_h < 0.45:
+                    continue
+            edits.append(c)
         if not edits:
             return None
         edits.sort(key=lambda c: c.rect[1] if c.rect else 0, reverse=True)
@@ -345,6 +361,24 @@ class ChatAdapter:
                 return m
         return None
 
+    def _resolve_active_chat_app(self) -> str:
+        """Auto-detect the open chat app when the user omits the app name ('在当前聊天页面输入...')."""
+        try:
+            active = self.sensor.get_active_window_meta()
+            hay = f"{active.title or ''} {active.process or ''}".lower()
+            for spec in CHAT_APP_SPECS.values():
+                if any(a in hay for a in spec.aliases):
+                    return spec.canonical
+        except Exception:
+            pass
+        for cand in ("qq", "微信", "钉钉", "飞书", "企业微信"):
+            try:
+                if self.desktop.find_window(cand) is not None:
+                    return cand
+            except Exception:
+                continue
+        return "qq"
+
     async def draft_message(
         self,
         app: str,
@@ -355,7 +389,8 @@ class ChatAdapter:
     ) -> StepExecutionResult:
         """Open chat app, select contact (fuzzy), paste text via clipboard, and ALWAYS STOP without sending."""
         t0 = time.perf_counter()
-        spec = normalize_chat_app(app)
+        resolved_app = (app or "").strip() or self._resolve_active_chat_app()
+        spec = normalize_chat_app(resolved_app)
         content = str(text or "")
         contact_q = (contact or "").strip()
         if not content:

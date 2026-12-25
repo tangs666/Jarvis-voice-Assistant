@@ -512,9 +512,19 @@
     };
   });
 
-  // Keenable Drawer
+  // Keenable Drawer & Collapse-to-Orb
   $("drawer-btn").onclick = () => $("drawer").classList.toggle("open");
   $("drawer-close").onclick = () => $("drawer").classList.remove("open");
+  if ($("orb-mode-btn")) {
+    $("orb-mode-btn").onclick = async () => {
+      try {
+        const r = await fetch("/api/ui/collapse-to-orb", { method: "POST" }).then((x) => x.json());
+        if (!r.ok) logThought(r.error || "当前模式未启用悬浮球");
+      } catch {
+        logThought("切换悬浮球失败");
+      }
+    };
+  }
   document.querySelectorAll("[data-dtab]").forEach((b) => {
     b.onclick = () => {
       document.querySelectorAll("[data-dtab]").forEach((x) => x.classList.remove("active"));

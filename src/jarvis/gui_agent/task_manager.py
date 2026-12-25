@@ -196,6 +196,25 @@ class GUITaskManager:
             self.chat.active_draft is not None and not self.chat.active_draft.is_expired()
         )
 
+    def is_pending_confirm_reply(self, text: str) -> bool:
+        """Return True only when utterance is an explicit reply to a pending confirm/draft."""
+        t = (text or "").strip()
+        if not t:
+            return False
+        return bool(
+            _CONFIRM_YES_RE.match(t)
+            or _CONFIRM_NO_RE.match(t)
+            or _CLEAR_RE.match(t)
+            or _READ_DRAFT_RE.match(t)
+            or _INTERRUPT_MODIFY_RE.search(t)
+        )
+
+    def clear_stale_confirm(self) -> None:
+        """Drop stale non-draft confirmation actions so casual speech is never hijacked into GUI planning."""
+        self._pending_confirm_action = None
+        self._pending_confirm_app = ""
+        self._pending_overlay_hide = None
+
     @property
     def is_task_active(self) -> bool:
         return self._running_flag or self.has_pending_confirm

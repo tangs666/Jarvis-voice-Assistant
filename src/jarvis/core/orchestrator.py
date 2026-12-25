@@ -719,21 +719,27 @@ class JarvisOrchestrator:
                 reply, sources = await self._handle_slash_command(user_text, turn, speak_reply=speak_reply)
                 return self._finalize_turn(turn, reply, sources)
 
-            # Route replay queries, active GUI confirmations, paused tasks, and ALL desktop/browser/chat control intents to GUITaskManager
+            # Route replay queries, active GUI confirmations (ONLY when reply actually targets confirmation!),
+            # paused tasks, and ALL desktop/browser/chat control intents to GUITaskManager
             is_real_desktop = isinstance(self.desktop, DesktopController)
             is_legacy_mock_llm = self.llm.provider_name in ("never", "halluc")
+            is_confirm_reply = self.gui_agent.has_pending_confirm and self.gui_agent.is_pending_confirm_reply(user_text)
+            is_fast_gui = self.gui_agent.planner.parse_fast_plan(
+                user_text,
+                has_active_draft=bool(self.gui_agent.chat.active_draft and not self.gui_agent.chat.active_draft.is_expired()),
+            ) is not None
+            is_ctrl_gui = is_direct_control_intent(user_text)
+            if self.gui_agent._pending_confirm_action is not None and not is_confirm_reply and not is_fast_gui and not is_ctrl_gui:
+                self.gui_agent.clear_stale_confirm()
             if (
                 self.gui_agent.is_replay_query(user_text)
-                or self.gui_agent.has_pending_confirm
+                or is_confirm_reply
                 or bool(self.gui_agent._paused_steps)
                 or (
                     is_real_desktop
                     and self._pending_chat is None
                     and not is_legacy_mock_llm
-                    and (
-                        self.gui_agent.planner.parse_fast_plan(user_text) is not None
-                        or is_direct_control_intent(user_text)
-                    )
+                    and (is_fast_gui or is_ctrl_gui)
                 )
             ):
                 reply = await self.gui_agent.handle_user_input(user_text, token=token)

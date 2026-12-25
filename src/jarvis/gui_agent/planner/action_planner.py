@@ -38,9 +38,12 @@ _BROWSER_OPEN_ONLY_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Short video: "打开抖音，搜索vivo手机" / "下滑两个视频" / "上滑一个" / "回到上一个视频"
+# Short video: "打开我桌面上的抖音软件并搜索vivo手机" / "打开抖音，搜索vivo手机" / "下滑两个视频"
 _VIDEO_SEARCH_RE = re.compile(
-    r"(?:打开|启动)?\s*(抖音|快手)\s*[，,、\s]*(?:并|然后|里)?\s*(?:搜索一下|搜一下|搜索|搜)\s*(.+?)[。！!？?]*$",
+    r"^(?:请你?|麻烦你?)?(?:帮我|给我)?(?:打开|启动|在|用)?\s*"
+    r"(?:(?:我|电脑|本机)?(?:桌面|电脑)?(?:上|里)?(?:的)?\s*)?"
+    r"(?:网页版\s*)?(抖音|快手)\s*(?:软件|客户端|应用|app|网页版)?\s*[，,、\s]*"
+    r"(?:并|然后|再|里|中)?\s*(?:帮我)?(?:搜索一下|搜一下|搜索|搜|查一下)\s*(.+?)[。！!？?]*$",
     re.IGNORECASE,
 )
 _VIDEO_SWIPE_RE = re.compile(
@@ -50,6 +53,14 @@ _VIDEO_PAUSE_RE = re.compile(r"^(?:暂停|继续播放|播放|暂停播放|恢�
 
 # Unified 5 chat apps: ALWAYS draft-only (NEVER auto-send!)
 _CHAT_APPS_PAT = r"微信|wechat|weixin|qq|钉钉|dingtalk|飞书|feishu|企业微信|wxwork"
+_CHAT_CURRENT_WINDOW_RE = re.compile(
+    rf"^(?:请你?|麻烦你?)?(?:帮我|给我)?"
+    rf"(?:(?:打开|切到|在|开)?\s*({_CHAT_APPS_PAT})?\s*(?:软件|客户端)?[，,、\s]*(?:并|然后|再)?\s*)?"
+    rf"(?:在|到|开在)\s*(?:当前|这个|那个)(?:的)?(?:聊天页面|聊天窗口|聊天框|聊天页|对话框|输入框|页面|窗口)(?:里|中|上)?[，,、\s]*"
+    rf"(?:输入|填入|填上?|写上?|打上?|发送|发一条(?:消息)?|发消息|发)\s*(?:文字|消息|内容)?(?:[，,：:]\s*)?"
+    rf"[「\"“']?(.+?)[」\"”']?[。！!？?]*$",
+    re.IGNORECASE,
+)
 _CHAT_DRAFT_RE = re.compile(
     rf"^(?:请你?|麻烦你?)?(?:帮我|给我)?(?:打开|切到|在)?\s*({_CHAT_APPS_PAT})\s*(?:里|中|上)?[，,、\s]*"
     rf"(?:选中|找到|找一下|找|搜索|打开|给)?\s*(.+?)\s*[，,、\s]*"
@@ -79,7 +90,10 @@ _WIN_MIN_RE = re.compile(r"^(?:帮我|请)?最小化\s*(.+?)(?:窗口)?[吧啊�
 _WIN_MAX_RE = re.compile(r"^(?:帮我|请)?最大化\s*(.+?)(?:窗口)?[吧啊。！!]*$")
 _WIN_RESTORE_RE = re.compile(r"^(?:帮我|请)?还原\s*(.+?)\s*窗口[吧啊。！!]*$")
 _OPEN_STANDALONE_APP_RE = re.compile(
-    r"^(?:帮我|请)?(?:打开|启动)\s*(记事本|计算器|微信|qq|钉钉|飞书|企业微信|抖音|快手|任务管理器|画图)[吧啊。！!]*$",
+    r"^(?:请你?|麻烦你?)?(?:帮我|给我)?(?:打开|启动)\s*"
+    r"(?:(?:我|电脑|本机)?(?:桌面|电脑)?(?:上|里)?(?:的)?\s*)?"
+    r"(记事本|计算器|微信|qq|钉钉|飞书|企业微信|抖音|快手|任务管理器|画图)"
+    r"\s*(?:软件|客户端|应用|app)?[吧啊。！!]*$",
     re.IGNORECASE,
 )
 _SCROLL_RE = re.compile(r"^(?:页面)?(上滚一屏|下滚一屏|滚到底|滚到顶|向下滚动|向上滚动)[吧啊。！!]*$")
@@ -142,6 +156,7 @@ def is_gui_agent_intent(text: str) -> bool:
         or _VIDEO_SEARCH_RE.search(t)
         or _VIDEO_SWIPE_RE.search(t)
         or _VIDEO_PAUSE_RE.match(t)
+        or _CHAT_CURRENT_WINDOW_RE.match(t)
         or _CHAT_DRAFT_RE.match(t)
         or _CHAT_GIVE_DRAFT_RE.match(t)
         or _CLOSE_WIN_RE.match(t)
@@ -224,6 +239,20 @@ class ActionPlanner:
         if m_shot:
             return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.SCREENSHOT, path=(m_shot.group(1) or "").strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
 
+        # Current open chat window draft (ALWAYS contact="", NEVER auto-send!)
+        m_cur_chat = _CHAT_CURRENT_WINDOW_RE.match(raw)
+        if m_cur_chat:
+            app_raw = (m_cur_chat.group(1) or "").strip()
+            app = _norm_chat_app(app_raw) if app_raw else ""
+            msg = _strip_no_send(re.sub(r"[，,、\s]*(?:并|然后|再)?(?:发送|发出去|发过去)$", "", m_cur_chat.group(2)).strip())
+            if msg:
+                return ActionPlan(
+                    goal=raw,
+                    steps=[GUIAction(action=ActionType.CHAT_DRAFT, app=app, contact="", text=msg)],
+                    source="deterministic",
+                    browser_mode=browser_mode,  # type: ignore[arg-type]
+                )
+
         # 5 Chat apps -> ALWAYS chat_draft (NEVER auto-send!)
         m_chat = _CHAT_DRAFT_RE.match(raw) or _CHAT_GIVE_DRAFT_RE.match(raw)
         if m_chat:
@@ -250,13 +279,22 @@ class ActionPlanner:
                     browser_mode=browser_mode,  # type: ignore[arg-type]
                 )
 
-        # Short video search (抖音 / 快手)
+        # Short video search (抖音 / 快手 — prefer native installed desktop client unless user asks for web!)
         m_vid = _VIDEO_SEARCH_RE.match(raw)
         if m_vid:
             plat, q = m_vid.group(1).strip(), m_vid.group(2).strip()
+            prefer_web = any(k in raw.lower() for k in ("网页版", "浏览器", "edge", "chrome"))
             return ActionPlan(
                 goal=raw,
-                steps=[GUIAction(action=ActionType.OPEN_URL, target=plat, text=q, verify_expect=q)],
+                steps=[
+                    GUIAction(
+                        action=ActionType.OPEN_URL,
+                        target=plat,
+                        text=q,
+                        verify_expect=q,
+                        meta={"prefer_native": not prefer_web},
+                    )
+                ],
                 source="deterministic",
                 browser_mode=browser_mode,  # type: ignore[arg-type]
             )
@@ -326,12 +364,17 @@ class ActionPlanner:
         if m_file:
             return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.OPEN_FILE, path=m_file.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
 
+        # Standalone apps (BEFORE folder regex so "打开我桌面上的抖音软件" never misroutes to OPEN_FOLDER!)
+        m_app = _OPEN_STANDALONE_APP_RE.match(raw)
+        if m_app:
+            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.OPEN_APP, target=m_app.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+
         # Open folder
         m_fold = _FOLDER_RE.match(raw)
         if m_fold:
             return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.OPEN_FOLDER, path=m_fold.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
 
-        # Focus window / window controls / standalone apps (unified via ActionExecutor)
+        # Focus window / window controls (unified via ActionExecutor)
         if _WIN_MIN_ALL_RE.match(raw):
             return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.WINDOW_CONTROL, operation="minimize_all")], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
         if _WIN_LIST_RE.match(raw):
@@ -345,9 +388,6 @@ class ActionPlanner:
         m_res = _WIN_RESTORE_RE.match(raw)
         if m_res and m_res.group(1).strip():
             return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.WINDOW_CONTROL, operation="restore", target=m_res.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
-        m_app = _OPEN_STANDALONE_APP_RE.match(raw)
-        if m_app:
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.OPEN_APP, target=m_app.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
 
         m_foc = _FOCUS_RE.match(raw)
         if m_foc:

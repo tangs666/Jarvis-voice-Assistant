@@ -44,6 +44,7 @@ class JarvisWebServer:
         self.orchestrator = orchestrator
         self.host = host
         self.port = _find_free_port(port)
+        self.on_collapse_to_orb: Any = None
         self._app = self._create_app()
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
@@ -118,6 +119,7 @@ class JarvisWebServer:
         app.router.add_post("/api/settings", self._api_settings_save)
         app.router.add_post("/api/settings/test-keenable", self._api_test_keenable)
         app.router.add_get("/api/settings/ollama-models", self._api_ollama_models)
+        app.router.add_post("/api/ui/collapse-to-orb", self._api_collapse_to_orb)
         return app
 
     async def start(self) -> None:
@@ -641,3 +643,10 @@ class JarvisWebServer:
         models = await prov.list_models()
         await prov.aclose()
         return web.json_response({"ok": True, "models": models})
+
+    async def _api_collapse_to_orb(self, request: web.Request) -> web.Response:
+        cb = self.on_collapse_to_orb
+        if callable(cb):
+            cb()
+            return web.json_response({"ok": True})
+        return web.json_response({"ok": False, "error": "当前模式未启用悬浮球"}, status=400)

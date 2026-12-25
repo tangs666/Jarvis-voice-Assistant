@@ -180,6 +180,23 @@ class ActionVerifier:
         # Domain-specific post-checks
         act = action.action
         if act == ActionType.OPEN_URL:
+            if result.method_used == "native_video_search":
+                plat = str(result.data.get("platform") or action.target or "").strip().lower()
+                aliases = _APP_WINDOW_ALIASES.get(plat, (plat,)) if plat else ()
+                if aliases and observation is not None and observation.windows:
+                    found = any(
+                        any(a in (w.title + " " + w.process).lower() for a in aliases)
+                        for w in observation.windows
+                    )
+                    active_hay = (observation.active_window.title + " " + observation.active_window.process).lower()
+                    if not found and not any(a in active_hay for a in aliases):
+                        return VerificationResult(
+                            passed=False,
+                            reason=f"未检测到「{action.target}」客户端窗口",
+                            should_retry=can_retry,
+                            observed_summary=obs_summary,
+                        )
+                return VerificationResult(passed=True, reason=result.summary or "已在客户端搜索", observed_summary=obs_summary)
             expected = str(action.verify_expect or action.text or action.value or "").strip()
             if expected and observation is not None:
                 haystack = f"{observation.active_window.title} {observation.clipboard_text}"

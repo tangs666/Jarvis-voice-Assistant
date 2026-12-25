@@ -17,7 +17,16 @@ from jarvis.gui_agent.sensing.screen_sensor import (
     compute_region_pixel_diff,
     read_browser_address_url,
 )
-from jarvis.os_control.desktop import ADMIN_ELEVATION_ERROR, DesktopController, is_window_elevated_above_current
+from jarvis.os_control.desktop import (
+    ADMIN_ELEVATION_ERROR,
+    DesktopController,
+    _win32_get_clipboard,
+    _win32_restore_clipboard_formats,
+    _win32_set_clipboard,
+    _win32_snapshot_clipboard_formats,
+    is_window_elevated_above_current,
+)
+from jarvis.os_control.sky_context import ocr_pil_image
 from jarvis.os_control.windows import AppLauncher, resolve_app_executable
 
 _BROWSER_PROCS = ("msedge.exe", "chrome.exe", "firefox.exe", "msedge", "chrome", "firefox")
@@ -194,34 +203,149 @@ class VideoAdapter:
             res.summary = f"已在浏览器打开{plat}"
         return res
 
+    def _locate_native_search_bar(self, win: Any) -> tuple[int, int] | None:
+        """Find the search input inside native Douyin/Kuaishou desktop window (UIA -> OCR -> top-bar anchor)."""
+        hwnd = int(getattr(win, "hwnd", 0) or 0)
+        rect = getattr(win, "rect", None)
+        if not rect or len(rect) != 4:
+            try:
+                active = self.sensor.get_active_window_meta()
+                if active is not None and active.rect and len(active.rect) == 4:
+                    rect = active.rect
+            except Exception:
+                rect = None
+        if not rect or rect[2] <= rect[0] + 200 or rect[3] <= rect[1] + 200:
+            return None
+        left, top, right, bottom = int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])
+        win_w, win_h = right - left, bottom - top
+
+        # 1. UIA top search box
+        try:
+            controls = self.sensor.read_uia_controls(hwnd=hwnd, max_controls=80, max_depth=6)
+            for c in controls:
+                if c.is_password or not c.rect:
+                    continue
+                cy = (c.rect[1] + c.rect[3]) / 2.0
+                if (cy - top) / max(1, win_h) > 0.22:
+                    continue
+                if c.control_type in ("SearchBoxControl", "EditControl", "ComboBoxControl") or (
+                    "搜索" in (c.name or "") and (c.rect[2] - c.rect[0]) >= 60
+                ):
+                    return ((c.rect[0] + c.rect[2]) // 2, (c.rect[1] + c.rect[3]) // 2)
+        except Exception:
+            pass
+
+        # 2. OCR top strip (Electron/Chromium apps like Douyin expose search hint visually)
+        try:
+            strip_h = max(72, min(140, int(win_h * 0.16)))
+            strip_img = self.sensor.capture_screen_pil(region=(left, top, right, top + strip_h))
+            if strip_img is not None:
+                lines = ocr_pil_image(strip_img, upscale=1.5, timeout=6.0)
+                for ln in lines:
+                    txt = (ln.text or "").strip()
+                    if not txt:
+                        continue
+                    cx = left + ln.x + ln.w // 2
+                    cy = top + ln.y + ln.h // 2
+                    if "搜索你感兴趣" in txt or ("搜" in txt and len(txt) >= 3):
+                        return (cx, cy)
+                for ln in lines:
+                    txt = (ln.text or "").strip()
+                    if txt in ("搜索", "Search"):
+                        target_x = max(left + int(win_w * 0.25), left + ln.x - 120)
+                        return (target_x, top + ln.y + ln.h // 2)
+        except Exception:
+            pass
+
+        # 3. Safe relative top-bar anchor for native Douyin desktop client
+        return (left + int(win_w * 0.44), top + min(52, max(24, int(win_h * 0.045))))
+
     async def open_and_search(
         self,
         platform: str,
         query: str = "",
         *,
         mode: str = "daily",
+        prefer_native: bool = True,
         token: CancellationToken | None = None,
     ) -> StepExecutionResult:
         plat = _PLATFORM_WEB_ALIAS.get((platform or "抖音").strip().lower(), "抖音")
-        # If desktop client is already open, focus it; otherwise open web version in daily browser (zero setup)
-        win = self.desktop.find_window(plat)
-        if win is not None and not query:
-            ok, msg = self.desktop.focus_window(plat)
-            return StepExecutionResult(ok=ok, action="open_app", method_used="focus_window", summary=msg if ok else "", error="" if ok else msg)
+        aliases = ("抖音", "douyin") if plat == "抖音" else ("快手", "kuaishou") if plat == "快手" else (plat,)
+        q = (query or "").strip()
 
-        if win is not None and query:
-            # Desktop app search via focus + Ctrl+F / search box
-            ok_f, _ = self.desktop.focus_window(plat)
-            if ok_f:
-                await asyncio.sleep(0.25)
-                res = await self.browser.open_url(plat, search_query=query, mode=mode, token=token)
-                res.data["platform"] = plat
-                return res
+        has_native_running = any(self.desktop.find_window(a) is not None for a in aliases)
+        has_native_exe = resolve_app_executable(plat) is not None
 
-        res = await self.browser.open_url(plat, search_query=query, mode=mode, token=token)
+        if prefer_native and (has_native_running or has_native_exe):
+            open_res = await self.open_platform(plat, mode=mode, token=token)
+            if not open_res.ok:
+                return open_res
+            if open_res.method_used == "browser_fallback":
+                if q:
+                    res = await self.browser.open_url(plat, search_query=q, mode=mode, token=token)
+                    res.data["platform"] = plat
+                    if res.ok:
+                        res.summary = f"{plat}已搜索{q}"
+                    return res
+                return open_res
+            if not q:
+                return open_res
+
+            # Allow native Electron UI to finish rendering search bar
+            if not await cancellable_sleep(0.85, token=token):
+                return StepExecutionResult(ok=False, action="open_url", paused=True, error="已暂停")
+
+            win = None
+            for a in aliases:
+                w = self.desktop.find_window(a)
+                if w is not None:
+                    win = w
+                    self.desktop.focus_window(a)
+                    break
+            search_xy = self._locate_native_search_bar(win) if win is not None else None
+            if search_xy is None:
+                return StepExecutionResult(
+                    ok=False,
+                    action="open_url",
+                    method_used="native_video_search",
+                    error=f"未定位到{plat}搜索框",
+                    data={"platform": plat, "query": q},
+                )
+
+            prev_clip = _win32_get_clipboard()
+            prev_formats = _win32_snapshot_clipboard_formats() if prev_clip is None else []
+            try:
+                self.desktop.mouse_action("click", x=search_xy[0], y=search_xy[1])
+                if not await cancellable_sleep(0.25, token=token):
+                    return StepExecutionResult(ok=False, action="open_url", paused=True, error="已暂停")
+                if not _win32_set_clipboard(q):
+                    return StepExecutionResult(ok=False, action="open_url", error="写入剪贴板失败")
+                self.desktop.send_hotkey("ctrl+a")
+                self.desktop.send_hotkey("ctrl+v")
+                if not await cancellable_sleep(0.2, token=token):
+                    return StepExecutionResult(ok=False, action="open_url", paused=True, error="已暂停")
+                self.desktop.send_hotkey("enter")
+                if not await cancellable_sleep(0.25, token=token):
+                    return StepExecutionResult(ok=False, action="open_url", paused=True, error="已暂停")
+            finally:
+                if prev_clip is not None:
+                    _win32_set_clipboard(prev_clip)
+                elif prev_formats:
+                    _win32_restore_clipboard_formats(prev_formats)
+
+            await cancellable_sleep(0.9, token=token)
+            return StepExecutionResult(
+                ok=True,
+                action="open_url",
+                method_used="native_video_search",
+                summary=f"{plat}已搜索{q}",
+                data={"platform": plat, "query": q, "search_xy": list(search_xy)},
+            )
+
+        res = await self.browser.open_url(plat, search_query=q, mode=mode, token=token)
         res.data["platform"] = plat
-        if res.ok and query:
-            res.summary = f"{plat}已搜索{query}"
+        if res.ok and q:
+            res.summary = f"{plat}已搜索{q}"
         return res
 
     def _is_video_or_browser_foreground(self) -> bool:
