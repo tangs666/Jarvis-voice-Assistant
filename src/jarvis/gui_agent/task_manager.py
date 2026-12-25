@@ -35,6 +35,7 @@ from jarvis.gui_agent.safety import (
     MouseTakeoverMonitor,
 )
 from jarvis.gui_agent.speculative import SpeculativeAction, SpeculativeExecutor, SpeculativeOutcome
+from jarvis.gui_agent.visual_stream import VisualStreamSampler
 from jarvis.gui_agent.sensing import ScreenSensor
 from jarvis.gui_agent.verifier import ActionVerifier
 from jarvis.gui_agent.window_avoidance import SelfWindowAvoidanceController
@@ -202,6 +203,27 @@ class GUITaskManager:
             execute_fn=self._execute_speculative_prep,
             on_log=lambda msg, lvl: events.log(msg, lvl),
         )
+        self.visual_stream = VisualStreamSampler(
+            g,
+            capture_fn=self._capture_visual_stream_frame,
+            get_focus_key_fn=self._current_focus_key,
+            check_sensitive_fn=lambda: bool(self.sensor.check_sensitive_block()[0]),
+        )
+
+    def _capture_visual_stream_frame(self):
+        try:
+            return self.sensor.capture_screen_pil(region=None)
+        except Exception:
+            return None
+
+    def _current_focus_key(self) -> str:
+        try:
+            win = self.sensor.get_active_window_meta()
+            if win is None:
+                return ""
+            return f"{getattr(win, 'hwnd', 0)}:{getattr(win, 'title', '')}"
+        except Exception:
+            return ""
 
     def update_config(self, config: AppConfig, llm: LLMProvider | None = None) -> None:
         self.config = config
@@ -217,6 +239,7 @@ class GUITaskManager:
         self.window_avoidance.margin_px = max(40, int(g.orb_avoid_margin_px))
         self.window_avoidance.demo_test_mode = bool(g.demo_test_mode)
         self.speculative.update_config(g)
+        self.visual_stream.update_config(g)
         if hasattr(self.executor, "known_conflict_overlays"):
             self.executor.known_conflict_overlays = {p.strip().lower() for p in g.known_conflict_overlays if p.strip()}
 
@@ -548,6 +571,7 @@ class GUITaskManager:
         # 2. If a task is currently running -> pure pause, read-only progress query, interrupt/modify, merge, or queue (max 3)
         if self._running_flag:
             if _PURE_PAUSE_RE.match(cleaned):
+                self.visual_stream.invalidate("pause")
                 ok_undo, undo_errs = self.speculative.undo_recent(reason=cleaned)
                 if not ok_undo and self._speak_fn is not None:
                     self.narrator.announce_error(undo_errs[0])
@@ -582,6 +606,7 @@ class GUITaskManager:
                 return reply
             kind = classify_mid_task_input(cleaned)
             if kind == "interrupt_modify":
+                self.visual_stream.invalidate("interrupt_modify")
                 ok_undo, undo_errs = self.speculative.undo_recent(reason=cleaned)
                 if not ok_undo:
                     self.narrator.announce_error(undo_errs[0])
@@ -862,6 +887,8 @@ class GUITaskManager:
                 screen_rect=screen_rect,
                 occupied_rects=occ_rects,
             )
+            if self.config.gui_agent.continuous_screen:
+                self.visual_stream.start_task()
             self._remaining_steps = list(plan.steps)
             step_idx = max(0, int(initial_step_idx))
             last_output = ""
@@ -945,6 +972,19 @@ class GUITaskManager:
                 max_attempts = 1 + self.config.gui_agent.max_retries_per_step
 
                 for attempt in range(1, max_attempts + 1):
+                    visual_check = bool(
+                        self.config.gui_agent.continuous_screen
+                        and action.action
+                        not in (
+                            ActionType.SPEAK,
+                            ActionType.ASK_USER,
+                            ActionType.WAIT,
+                            ActionType.SCREENSHOT,
+                            ActionType.CLIPBOARD,
+                            ActionType.CHAT_READ_DRAFT,
+                        )
+                    )
+                    before_digest = self.visual_stream.capture_digest_once() if visual_check else None
                     try:
                         res = await self.executor.execute(action, ctx)
                     except PlatformNotSupportedError as exc:
@@ -984,6 +1024,18 @@ class GUITaskManager:
                         post_obs = None
 
                     ver = self.verifier.verify(action, res, attempt=attempt, observation=post_obs)
+                    if ver.passed and visual_check and before_digest is not None and res.ok and not res.needs_confirm:
+                        changed, vinfo = await self.visual_stream.verify_after_action(before_digest)
+                        if not changed:
+                            from jarvis.gui_agent.models import VerificationResult
+
+                            ver = VerificationResult(
+                                passed=False,
+                                reason=str(vinfo.get("reason") or "画面未变化，动作未生效"),
+                                should_retry=(attempt <= self.verifier.max_retries),
+                                observed_summary=ver.observed_summary,
+                                metrics=vinfo,
+                            )
                     step_shot = str(res.data.get("screenshot_path") or "") or (post_obs.screenshot_path if post_obs else None)
                     self.logger.log_step(
                         record.task_id,
@@ -1087,6 +1139,7 @@ class GUITaskManager:
         finally:
             watchdog.stop()
             self.mouse_monitor.stop()
+            self.visual_stream.stop_task()
             self.overlay_hide_guard.restore_all()
             self.window_avoidance.end_task()
             self._running_flag = False

@@ -190,6 +190,10 @@ class GUIAgentConfig(BaseModel):
     speculative_min_chars: int = Field(default=6, ge=3, le=30)
     speculative_max_per_utterance: int = Field(default=3, ge=1, le=10)
     speculative_growth_chars: int = Field(default=4, ge=1, le=20)
+    continuous_screen: bool = False
+    screen_fps: int = Field(default=2, ge=1, le=10)
+    screen_min_interval_ms: int = Field(default=100, ge=50, le=1000)
+    screen_max_interval_ms: int = Field(default=800, ge=100, le=5000)
     log_dir: str = "data/gui_logs"
     screenshot_dir: str = "data/gui_screenshots"
     app_paths: dict[str, str] = Field(default_factory=dict)

@@ -146,6 +146,10 @@ gui_agent:
   speculative_min_chars: 6
   speculative_max_per_utterance: 3
   speculative_growth_chars: 4
+  continuous_screen: false
+  screen_fps: 2
+  screen_min_interval_ms: 100
+  screen_max_interval_ms: 800
   log_dir: data/gui_logs
   screenshot_dir: data/gui_screenshots
   app_paths: {}
