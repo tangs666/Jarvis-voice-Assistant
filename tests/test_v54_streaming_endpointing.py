@@ -482,3 +482,85 @@ def test_real_sense_voice_rolling_partial_produces_chinese_text() -> None:
     assert partials, "Expected at least one non-empty Chinese partial from real SenseVoice model"
     assert any("开饭" in p or "早上" in p for p in partials), f"Unexpected partials: {partials}"
     assert final_text == "开饭时间早上9点至下午5点。"
+
+
+def test_pending_deadline_flushes_even_while_vad_speaking() -> None:
+    transcripts: list[str] = []
+    asr = _FixedPartialASR("把那个文件", final="把那个文件")
+    rec = AudioRecorder(
+        _fast_cfg(vad_endpoint_ms=150, vad_max_wait_ms=850),
+        asr,
+        on_transcript=transcripts.append,
+        is_speaking_fn=lambda: False,
+    )
+    speech, _quiet = _speech_and_quiet(480)
+    # Seed an overdue pending segment while VAD is actively speaking
+    rec._pending = [speech.copy()]
+    rec._pending_deadline = time.monotonic() - 0.05
+    rec._last_emitted_partial = "把那个文件"
+    rec._process_frame_once(speech)
+    assert rec._vad.is_speaking is True
+    assert rec._pending == []
+    assert transcripts == ["把那个文件"]
+
+
+def test_real_sense_voice_recorder_partial_keeps_opening_chars() -> None:
+    import os
+
+    model_dir = PROJECT_ROOT / "models" / "sense-voice" / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+    wav_path = model_dir / "test-zh.wav"
+    vad_path = PROJECT_ROOT / "models" / "vad" / "silero_vad.onnx"
+    if not (model_dir / "model.int8.onnx").is_file() or not wav_path.is_file() or not vad_path.is_file():
+        pytest.skip("Local SenseVoice or Silero VAD files not available")
+
+    os.environ["SILERO_VAD_MODEL_PATH"] = str(vad_path)
+    with wave.open(str(wav_path), "rb") as wf:
+        rate = wf.getframerate()
+        raw = wf.readframes(wf.getnframes())
+    pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    assert rate == 16000
+
+    asr = create_asr_engine(ASRConfig(engine="sense_voice", sense_voice_model_path=str(model_dir)))
+    partials: list[str] = []
+    transcripts: list[str] = []
+    rec = AudioRecorder(
+        AudioConfig(
+            sample_rate=rate,
+            block_ms=30,
+            use_silero_vad=True,
+            vad_endpoint_ms=300,
+            vad_max_wait_ms=850,
+            vad_preroll_ms=300,
+            vad_min_speech_ms=120,
+        ),
+        asr,
+        on_partial=lambda t, _s: partials.append(t),
+        on_transcript=transcripts.append,
+        is_speaking_fn=lambda: False,
+    )
+    rec._ensure_transcription_worker()
+    block = rate * 30 // 1000
+    next_tick = time.perf_counter()
+    for pos in range(0, pcm.size, block):
+        rec._process_frame_once(pcm[pos : pos + block])
+        next_tick += 0.03
+        rem = next_tick - time.perf_counter()
+        if rem > 0:
+            time.sleep(rem)
+    for _ in range(45):
+        rec._process_frame_once(np.zeros(block, dtype=np.float32))
+        next_tick += 0.03
+        rem = next_tick - time.perf_counter()
+        if rem > 0:
+            time.sleep(rem)
+    deadline = time.monotonic() + 5.0
+    while not transcripts and time.monotonic() < deadline:
+        if rec._pending and time.monotonic() >= rec._pending_deadline:
+            rec._flush_pending(None)
+        time.sleep(0.01)
+    rec._utterance_queue.join()
+    rec.stop()
+
+    assert partials, "Expected rolling partials from real AudioRecorder + SileroVAD + SenseVoiceASR"
+    assert any(p.startswith("开饭") for p in partials), f"Opening chars clipped in partials: {partials}"
+    assert transcripts == ["开饭时间早上9点至下午5点。"]

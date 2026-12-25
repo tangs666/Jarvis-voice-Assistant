@@ -145,6 +145,7 @@ class AudioRecorder:
         self._vad: AdaptiveVAD | SileroVAD = self._build_vad(config)
         preroll_len = max(1, config.vad_preroll_ms // max(10, config.block_ms))
         self._barge_preroll: deque[np.ndarray] = deque(maxlen=preroll_len)
+        self._utt_preroll: deque[np.ndarray] = deque(maxlen=preroll_len)
         self._barge_loud_buffer: list[np.ndarray] = []
         self._frame_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=200)
         self._running = False
@@ -435,6 +436,7 @@ class AudioRecorder:
             self._was_in_speech = False
             self._barge_loud_frames = 0
             self._barge_preroll.clear()
+            self._utt_preroll.clear()
             self._barge_loud_buffer.clear()
             self._vad.reset()
             self._stream = sd.InputStream(
@@ -469,6 +471,7 @@ class AudioRecorder:
         self._pending.clear()
         self._pending_deadline = 0.0
         self._last_emitted_partial = ""
+        self._utt_preroll.clear()
         self._asr_reset_stream(channel="all")
         self._vad.reset()
         while True:
@@ -522,6 +525,7 @@ class AudioRecorder:
             self._vad.min_threshold = config.vad_min_threshold
         preroll_len = max(1, config.vad_preroll_ms // max(10, config.block_ms))
         self._barge_preroll = deque(self._barge_preroll, maxlen=preroll_len)
+        self._utt_preroll = deque(self._utt_preroll, maxlen=preroll_len)
 
     def _playback_text(self) -> str:
         if self._playback_text_fn is None:
@@ -577,7 +581,8 @@ class AudioRecorder:
         self._pending_deadline = 0.0
         self._last_emitted_partial = ""
         self._asr_reset_stream(channel="utt")
-        self._finish_task_speech()
+        if not self._vad.is_speaking:
+            self._finish_task_speech()
         self._clear_playback_capture()
         if not parts:
             return
@@ -850,8 +855,11 @@ class AudioRecorder:
             self._on_level(metrics)
 
         utterance = self._vad.process_frame(frame)
+        preroll_chunks: list[np.ndarray] = []
         if self._vad.is_speaking and not self._was_in_speech:
             self._was_in_speech = True
+            preroll_chunks = list(self._utt_preroll)
+            self._utt_preroll.clear()
             if not self._pending:
                 self._asr_reset_stream(channel="utt")
                 self._last_emitted_partial = ""
@@ -872,7 +880,8 @@ class AudioRecorder:
                     self._on_speech_start()
 
         if self._vad.is_speaking and not self._playback_capture_active and self.asr.supports_streaming_partial:
-            txt = self._asr_feed_partial(frame, channel="utt")
+            partial_input = np.concatenate([*preroll_chunks, frame]) if preroll_chunks else frame
+            txt = self._asr_feed_partial(partial_input, channel="utt")
             if txt and txt != self._last_emitted_partial:
                 self._last_emitted_partial = txt
                 if self._latency is not None:
@@ -901,19 +910,23 @@ class AudioRecorder:
                 )
         elif not self._vad.is_speaking:
             self._was_in_speech = False
-            if self._pending and time.monotonic() >= self._pending_deadline:
-                self._flush_pending(None)
-            elif not self._pending:
+            if not self._playback_capture_active and not speaking_now:
+                self._utt_preroll.append(frame.copy())
+            if not self._pending:
                 self._finish_task_speech()
             if self._playback_capture_active:
                 self._clear_playback_capture()
+
+        # Hard max-wait ceiling: flush pending utterance unconditionally once deadline expires.
+        if self._pending and time.monotonic() >= self._pending_deadline:
+            self._flush_pending(None)
 
     def _loop(self) -> None:
         while self._running:
             try:
                 frame = self._frame_queue.get(timeout=0.15)
             except queue.Empty:
-                if self._pending and not self._vad.is_speaking and time.monotonic() >= self._pending_deadline:
+                if self._pending and time.monotonic() >= self._pending_deadline:
                     self._flush_pending(None)
                 continue
             self._process_frame_once(frame)

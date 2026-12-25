@@ -129,7 +129,7 @@ def main() -> int:
 
     deadline = time.monotonic() + 10
     while not transcripts and time.monotonic() < deadline:
-        if rec._pending and not rec._vad.is_speaking and time.monotonic() >= rec._pending_deadline:
+        if rec._pending and time.monotonic() >= rec._pending_deadline:
             rec._flush_pending(None)
         time.sleep(0.01)
     rec.stop()
