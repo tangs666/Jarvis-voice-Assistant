@@ -330,7 +330,7 @@ class JarvisOrchestrator:
             self.gui_agent.on_partial_speech(text, stable)
 
     def _on_voice_transcript(self, text: str) -> None:
-        self.gui_agent.reset_speculative_utterance()
+        self.gui_agent.reconcile_speculative_final(text)
         self.submit_user_input(text, speak_reply=True)
 
     def _emit_latency_log(self, turn_id: int | None = None) -> None:

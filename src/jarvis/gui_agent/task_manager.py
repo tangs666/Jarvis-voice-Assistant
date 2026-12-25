@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import re
+import subprocess
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from jarvis.config import PROJECT_ROOT, AppConfig
@@ -39,7 +41,7 @@ from jarvis.gui_agent.window_avoidance import SelfWindowAvoidanceController
 from jarvis.llm.base import LLMProvider
 from jarvis.os_control.browser_cdp import EdgeCDPController
 from jarvis.os_control.desktop import DesktopController
-from jarvis.os_control.windows import AppLauncher
+from jarvis.os_control.windows import AppLauncher, resolve_app_executable, resolve_known_folder
 
 _INTERRUPT_MODIFY_RE = re.compile(r"(停一下|等一下|等等|停|不对|改成|换成|改为|别发|先别|取消|算了)")
 _PROGRESS_QUERY_RE = re.compile(r"(到哪了|到哪步|进度|在干嘛|在干什么|还要多久|卡住了?吗|做到哪)")
@@ -226,6 +228,40 @@ class GUITaskManager:
     def reset_speculative_utterance(self) -> None:
         self.speculative.reset_utterance()
 
+    def reconcile_speculative_final(self, final_text: str) -> tuple[bool, list[str]]:
+        ok, errs = self.speculative.reconcile_final(final_text)
+        if not ok and errs:
+            self.narrator.announce_error(errs[0])
+        self.speculative.reset_utterance()
+        return ok, errs
+
+    @staticmethod
+    def _extract_speculative_folder(raw_text: str) -> Path | None:
+        txt = (raw_text or "").strip()
+        m_drive = re.search(r"([A-Za-z])盘(?:的)?([^\s，。！？]{1,24}?)(?:文件夹|目录)?$", txt)
+        if m_drive:
+            drive = m_drive.group(1).upper()
+            sub = m_drive.group(2).strip("的\\/")
+            cand = Path(f"{drive}:\\{sub}") if sub else Path(f"{drive}:\\")
+            if cand.exists() and cand.is_dir():
+                return cand
+        m_abs = re.search(r"([A-Za-z]:[\\/][^\s，。！？\"']+)", txt)
+        if m_abs:
+            raw_p = m_abs.group(1).strip()
+            for candidate_str in (raw_p, re.sub(r"(?:文件夹|目录)$", "", raw_p)):
+                if not candidate_str:
+                    continue
+                cand = Path(candidate_str)
+                if cand.exists() and cand.is_dir():
+                    return cand
+        for token in re.findall(r"[\u4e00-\u9fffA-Za-z0-9_-]{2,20}", txt):
+            cleaned = re.sub(r"^(?:打开|定位|查看|找到)", "", token)
+            if cleaned and not cleaned.lower().startswith("c"):
+                found = resolve_known_folder(cleaned)
+                if found is not None and found.is_dir():
+                    return found
+        return None
+
     def _execute_speculative_prep(self, action: SpeculativeAction) -> Callable[[], Any] | None:
         """Execute only safe, reversible preparation and return an undo callback."""
         if self.emergency_stop.is_stopped:
@@ -234,7 +270,6 @@ class GUITaskManager:
             prev_win = self.sensor.get_active_window_meta()
         except Exception:
             prev_win = None
-        prev_hwnd = int(getattr(prev_win, "hwnd", 0) or 0) if prev_win is not None else 0
         prev_title = str(getattr(prev_win, "title", "") or "") if prev_win is not None else ""
 
         def _restore_focus() -> bool:
@@ -249,14 +284,61 @@ class GUITaskManager:
             ok, _ = self.launcher.launch(action.target)
             if not ok:
                 return None
-            return lambda: bool(self.desktop.window_action("close", target=action.target)[0]) if prev_hwnd == 0 else _restore_focus()
+
+            def _undo_open_app() -> bool:
+                closed, _ = self.desktop.window_action("close", target=action.target)
+                if not closed:
+                    return False
+                _restore_focus()
+                return True
+
+            return _undo_open_app
+
+        if action.kind == "open_url":
+            if not self.whitelist.is_allowed("浏览器"):
+                return None
+            exe = resolve_app_executable("edge", self.config.gui_agent.app_paths) or resolve_app_executable(
+                "chrome", self.config.gui_agent.app_paths
+            )
+            if exe is None:
+                return None
+            try:
+                subprocess.Popen([str(exe), action.target])
+            except Exception:
+                return None
+
+            def _undo_open_url() -> bool:
+                closed, _ = self.desktop.send_hotkey("ctrl+w")
+                if not closed:
+                    return False
+                _restore_focus()
+                return True
+
+            return _undo_open_url
+
+        if action.kind == "locate_file":
+            folder = self._extract_speculative_folder(action.raw_text or action.target)
+            if folder is None:
+                return None
+            ok, _ = self.desktop.open_folder(str(folder))
+            if not ok:
+                return None
+            folder_title = folder.name or str(folder)
+
+            def _undo_locate_file() -> bool:
+                closed, _ = self.desktop.window_action("close", target=folder_title)
+                if not closed:
+                    return False
+                _restore_focus()
+                return True
+
+            return _undo_locate_file
 
         if action.kind == "focus_search":
             ok, _ = self.desktop.send_hotkey("ctrl+f")
             return _restore_focus if ok else None
 
-        # open_url / locate_file prep stays read-only/focus-only here to avoid unsolicited popups.
-        return _restore_focus
+        return None
 
     @property
     def is_running(self) -> bool:
