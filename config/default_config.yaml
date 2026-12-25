@@ -142,6 +142,10 @@ gui_agent:
   max_retries_per_step: 2
   max_task_queue: 3
   slow_progress_seconds: 8.0
+  speculative_enabled: false
+  speculative_min_chars: 6
+  speculative_max_per_utterance: 3
+  speculative_growth_chars: 4
   log_dir: data/gui_logs
   screenshot_dir: data/gui_screenshots
   app_paths: {}

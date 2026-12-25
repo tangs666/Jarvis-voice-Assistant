@@ -186,6 +186,10 @@ class GUIAgentConfig(BaseModel):
     max_retries_per_step: int = Field(default=2, ge=0, le=5)
     max_task_queue: int = Field(default=3, ge=1, le=10)
     slow_progress_seconds: float = Field(default=8.0, ge=2.0, le=30.0)
+    speculative_enabled: bool = False
+    speculative_min_chars: int = Field(default=6, ge=3, le=30)
+    speculative_max_per_utterance: int = Field(default=3, ge=1, le=10)
+    speculative_growth_chars: int = Field(default=4, ge=1, le=20)
     log_dir: str = "data/gui_logs"
     screenshot_dir: str = "data/gui_screenshots"
     app_paths: dict[str, str] = Field(default_factory=dict)

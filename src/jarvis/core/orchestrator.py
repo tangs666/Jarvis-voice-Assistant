@@ -237,8 +237,8 @@ class JarvisOrchestrator:
             config.audio,
             self.asr,
             on_level=lambda m: self._emit_audio_level(m, source="mic"),
-            on_transcript=lambda txt: self.submit_user_input(txt, speak_reply=True),
-            on_partial=lambda t, s: self.events.emit(EventType.PARTIAL_SPEECH, {"text": t, "stable": s}),
+            on_transcript=self._on_voice_transcript,
+            on_partial=self._on_partial_speech,
             on_barge_in=self.interrupt,
             on_speech_start=lambda: self.gui_agent.suspend_for_speech(),
             on_speech_end=lambda: self.gui_agent.finish_speech(),
@@ -323,6 +323,15 @@ class JarvisOrchestrator:
 
     def _on_tts_first_audio(self) -> None:
         self.latency.mark_once("tts_first_audio")
+
+    def _on_partial_speech(self, text: str, stable: bool) -> None:
+        self.events.emit(EventType.PARTIAL_SPEECH, {"text": text, "stable": stable})
+        if self.config.gui_agent.speculative_enabled:
+            self.gui_agent.on_partial_speech(text, stable)
+
+    def _on_voice_transcript(self, text: str) -> None:
+        self.gui_agent.reset_speculative_utterance()
+        self.submit_user_input(text, speak_reply=True)
 
     def _emit_latency_log(self, turn_id: int | None = None) -> None:
         if not self.latency.has_marks():

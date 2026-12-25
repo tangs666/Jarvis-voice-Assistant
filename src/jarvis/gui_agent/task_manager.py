@@ -32,6 +32,7 @@ from jarvis.gui_agent.safety import (
     EmergencyStopController,
     MouseTakeoverMonitor,
 )
+from jarvis.gui_agent.speculative import SpeculativeAction, SpeculativeExecutor, SpeculativeOutcome
 from jarvis.gui_agent.sensing import ScreenSensor
 from jarvis.gui_agent.verifier import ActionVerifier
 from jarvis.gui_agent.window_avoidance import SelfWindowAvoidanceController
@@ -194,6 +195,11 @@ class GUITaskManager:
         self._progress_reply_start_deadline = 0.0
         self._progress_reply_start_timeout_s = 2.8
         self.input_ledger = getattr(self.executor, "input_ledger", None)
+        self.speculative = SpeculativeExecutor(
+            g,
+            execute_fn=self._execute_speculative_prep,
+            on_log=lambda msg, lvl: events.log(msg, lvl),
+        )
 
     def update_config(self, config: AppConfig, llm: LLMProvider | None = None) -> None:
         self.config = config
@@ -208,8 +214,49 @@ class GUITaskManager:
         self.mouse_monitor.threshold_px = max(6, int(g.mouse_takeover_threshold_px))
         self.window_avoidance.margin_px = max(40, int(g.orb_avoid_margin_px))
         self.window_avoidance.demo_test_mode = bool(g.demo_test_mode)
+        self.speculative.update_config(g)
         if hasattr(self.executor, "known_conflict_overlays"):
             self.executor.known_conflict_overlays = {p.strip().lower() for p in g.known_conflict_overlays if p.strip()}
+
+    def on_partial_speech(self, text: str, stable: bool) -> SpeculativeOutcome:
+        if not getattr(self.config.gui_agent, "speculative_enabled", False):
+            return SpeculativeOutcome(triggered=False, reason="disabled")
+        return self.speculative.on_partial(text, stable=stable)
+
+    def reset_speculative_utterance(self) -> None:
+        self.speculative.reset_utterance()
+
+    def _execute_speculative_prep(self, action: SpeculativeAction) -> Callable[[], Any] | None:
+        """Execute only safe, reversible preparation and return an undo callback."""
+        if self.emergency_stop.is_stopped:
+            return None
+        try:
+            prev_win = self.sensor.get_active_window_meta()
+        except Exception:
+            prev_win = None
+        prev_hwnd = int(getattr(prev_win, "hwnd", 0) or 0) if prev_win is not None else 0
+        prev_title = str(getattr(prev_win, "title", "") or "") if prev_win is not None else ""
+
+        def _restore_focus() -> bool:
+            if prev_title:
+                ok, _ = self.desktop.focus_window(prev_title)
+                return bool(ok)
+            return True
+
+        if action.kind == "open_app":
+            if not self.whitelist.is_allowed(action.target):
+                return None
+            ok, _ = self.launcher.launch(action.target)
+            if not ok:
+                return None
+            return lambda: bool(self.desktop.window_action("close", target=action.target)[0]) if prev_hwnd == 0 else _restore_focus()
+
+        if action.kind == "focus_search":
+            ok, _ = self.desktop.send_hotkey("ctrl+f")
+            return _restore_focus if ok else None
+
+        # open_url / locate_file prep stays read-only/focus-only here to avoid unsolicited popups.
+        return _restore_focus
 
     @property
     def is_running(self) -> bool:
@@ -419,6 +466,9 @@ class GUITaskManager:
         # 2. If a task is currently running -> pure pause, read-only progress query, interrupt/modify, merge, or queue (max 3)
         if self._running_flag:
             if _PURE_PAUSE_RE.match(cleaned):
+                ok_undo, undo_errs = self.speculative.undo_recent(reason=cleaned)
+                if not ok_undo and self._speak_fn is not None:
+                    self.narrator.announce_error(undo_errs[0])
                 with self._state_lock:
                     self._paused_steps = list(self._remaining_steps)
                     self._paused_goal = self._active_task.goal if self._active_task else ""
@@ -450,6 +500,9 @@ class GUITaskManager:
                 return reply
             kind = classify_mid_task_input(cleaned)
             if kind == "interrupt_modify":
+                ok_undo, undo_errs = self.speculative.undo_recent(reason=cleaned)
+                if not ok_undo:
+                    self.narrator.announce_error(undo_errs[0])
                 with self._state_lock:
                     self._pending_correction = cleaned
                     self._correction_seq += 1
