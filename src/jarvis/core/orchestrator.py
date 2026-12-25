@@ -149,6 +149,23 @@ def build_search_query(user_text: str, history_records: list[Any] | None = None)
     return cleaned[:160]
 
 
+def format_interrupt_pause_reason(reason: str) -> str:
+    """Map internal interrupt reason codes to human-readable Chinese pause messages."""
+    r = (reason or "").strip()
+    low = r.lower()
+    if not r or low in ("user", "shutdown", "hotkey_stop") or "hotkey" in low:
+        return "已暂停"
+    if low.startswith("voice_stop"):
+        return "已暂停（语音指令）"
+    if low.startswith(("voice_barge_in", "voice_keyword", "voice_confirmed")):
+        return "已暂停（检测到你的插话）"
+    if low == "ptt_hold":
+        return "已暂停（你按了空格接管）"
+    if any("\u4e00" <= ch <= "\u9fff" for ch in r):
+        return r
+    return "已暂停"
+
+
 def needs_tools(user_text: str, *, has_attachment: bool = False) -> bool:
     """Fast heuristic deciding whether to inject all tool schemas for a turn."""
     if has_attachment:
@@ -615,10 +632,15 @@ class JarvisOrchestrator:
 
     def start_ptt(self) -> dict[str, Any]:
         """Interrupt active response and begin physical Spacebar Push-to-Talk recording."""
-        if self.player.is_playing or self.state_machine.state in (
-            JarvisState.SPEAKING,
-            JarvisState.THINKING,
-            JarvisState.RESEARCHING,
+        if (
+            self.player.is_playing
+            or self.gui_agent.is_running
+            or self.state_machine.state
+            in (
+                JarvisState.SPEAKING,
+                JarvisState.THINKING,
+                JarvisState.RESEARCHING,
+            )
         ):
             self.interrupt("ptt_hold")
         ok = self.recorder.start_ptt()
@@ -674,9 +696,10 @@ class JarvisOrchestrator:
     def interrupt(self, reason: str = "user") -> None:
         # Halt audio and queued TTS tasks FIRST for instant (<20ms) silence
         self._cancel_all_speech()
+        human_reason = format_interrupt_pause_reason(reason)
         self.gui_agent.visual_stream.invalidate(f"barge_in:{reason}")
         if self.gui_agent.is_running:
-            self.gui_agent.pause(reason="已暂停" if "stop" in reason or "hotkey" in reason else reason)
+            self.gui_agent.pause(reason=human_reason)
         with self._turn_lock:
             active = self._active_turn
             self._active_turn = None
@@ -684,7 +707,7 @@ class JarvisOrchestrator:
             active.cancel(reason)
         if reason != "shutdown":
             self.sfx.play("interrupt_cut")
-            self.state_machine.transition(JarvisState.INTERRUPTED, reason)
+            self.state_machine.transition(JarvisState.INTERRUPTED, human_reason)
             self.events.log(f"已中断当前响应 ({reason})", "WARN")
             target_state = (
                 JarvisState.LISTENING

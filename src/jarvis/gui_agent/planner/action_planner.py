@@ -9,6 +9,7 @@ from typing import Any
 from jarvis.core.cancellation import CancellationToken
 from jarvis.gui_agent.models import ActionPlan, ActionType, GUIAction, ScreenObservation
 from jarvis.llm.base import LLMProvider
+from jarvis.os_control.desktop import _WINDOW_ALIASES, normalize_window_query
 
 _MANAGED_BROWSER_RE = re.compile(r"(托管浏览器|cdp浏览器|用托管)", re.IGNORECASE)
 _REPLAY_RE = re.compile(r"(刚才那几步|重放给我看|操作回放|回放一下|重放步骤)")
@@ -18,11 +19,20 @@ _CLEAR_RETYPE_RE = re.compile(r"^(?:清空|改了|不对|重新输入)[，,、\s
 _READ_DRAFT_RE = re.compile(r"^(?:先念一遍|念一遍|读一下|读一遍|念给我听|看看写了什么)[吧啊。！!]*$")
 _CONFIRM_SEND_RE = re.compile(r"^(?:发送|发出去|确认发送|发吧|直接发|发过去|好的发送|嗯发吧)[吧啊。！!]*$")
 
+_WEB_BROWSER_HINTS = ("网页版", "浏览器", "edge", "chrome", "http", "网址")
+_SHORT_VIDEO_PLATFORMS = frozenset({"抖音", "douyin", "快手", "kuaishou"})
+_SHORT_VIDEO_PLAT_RE = re.compile(r"(抖音|快手|douyin|kuaishou)", re.IGNORECASE)
+_SHORT_VIDEO_SEARCH_VERB_RE = re.compile(r"(?:搜索结果|搜索一下|搜一下|找一下|查一下|看一下|看看|搜索|搜|找|查|看)")
+_LEADING_OPEN_PLAT_RE = re.compile(
+    r"^开\s*(抖音|快手|douyin|kuaishou|哔哩哔哩|bilibili|b站|微信|wechat|weixin|qq|钉钉|飞书|企业微信|浏览器|记事本|计算器)",
+    re.IGNORECASE,
+)
+
 # Browser search: "打开浏览器，哔哩哔哩搜索vivo手机" / "打开B站搜vivo手机" / "帮我打开浏览器里的哔哩哔哩"
 _SITE_PAT = r"哔哩哔哩|bilibili|b站|知乎|百度|必应|bing|github|淘宝|京东|小红书|微博|豆瓣|youtube|google|谷歌|抖音|douyin|快手|kuaishou"
 _BROWSER_PREFIX_PAT = (
-    r"(?:请你?|麻烦你?)?(?:帮我|给我)?"
-    r"(?:(?:在|用|打开)\s*(?:本机|默认)?(?:edge|chrome|谷歌)?浏览器(?:里|中|里的|上的)?[，,、\s]*)?"
+    r"^(?:请你?|麻烦你?)?(?:帮我|给我)?"
+    r"(?:(?:在|用|打开)\s*(?:本机|默认|托管|cdp)?(?:edge|chrome|谷歌)?浏览器(?:里|中|里的|上的)?[，,、\s]*)?"
     r"(?:打开|前往|进入|访问|用浏览器打开)?\s*(?:浏览器(?:里|中|上)?的\s*)?(?:网页版\s*)?"
 )
 _BROWSER_SEARCH_RE = re.compile(
@@ -40,10 +50,16 @@ _BROWSER_OPEN_ONLY_RE = re.compile(
 
 # Short video: "打开我桌面上的抖音软件并搜索vivo手机" / "打开抖音，搜索vivo手机" / "下滑两个视频"
 _VIDEO_SEARCH_RE = re.compile(
-    r"^(?:请你?|麻烦你?)?(?:帮我|给我)?(?:打开|启动|在|用)?\s*"
+    r"^(?:请你?|麻烦你?)?(?:帮我|给我)?(?:打开|启动|开|去|在|用)?\s*"
     r"(?:(?:我|电脑|本机)?(?:桌面|电脑)?(?:上|里)?(?:的)?\s*)?"
-    r"(?:网页版\s*)?(抖音|快手)\s*(?:软件|客户端|应用|app|网页版)?\s*[，,、\s]*"
-    r"(?:并|然后|再|里|中)?\s*(?:帮我)?(?:搜索一下|搜一下|搜索|搜|查一下)\s*(.+?)[。！!？?]*$",
+    r"(?:网页版\s*)?(抖音|快手|douyin|kuaishou)\s*(?:软件|客户端|应用|app|网页版)?\s*[，,、\s]*"
+    r"(?:并|然后|再|里|中)?\s*(?:帮我)?(?:搜索结果|搜索一下|搜一下|找一下|查一下|看一下|看看|搜索|搜|找|查|看)\s*(.+?)[。！!？?]*$",
+    re.IGNORECASE,
+)
+_VIDEO_OPEN_ONLY_RE = re.compile(
+    r"^(?:请你?|麻烦你?)?(?:帮我|给我)?(?:打开|启动|开)\s*"
+    r"(?:(?:我|电脑|本机)?(?:桌面|电脑)?(?:上|里)?(?:的)?\s*)?"
+    r"(抖音|快手|douyin|kuaishou)\s*(?:软件|客户端|应用|app)?[吧啊呢。！!\s]*$",
     re.IGNORECASE,
 )
 _VIDEO_SWIPE_RE = re.compile(
@@ -55,10 +71,17 @@ _VIDEO_PAUSE_RE = re.compile(r"^(?:暂停|继续播放|播放|暂停播放|恢�
 _CHAT_APPS_PAT = r"微信|wechat|weixin|qq|钉钉|dingtalk|飞书|feishu|企业微信|wxwork"
 _CHAT_CURRENT_WINDOW_RE = re.compile(
     rf"^(?:请你?|麻烦你?)?(?:帮我|给我)?"
-    rf"(?:(?:打开|切到|在|开)?\s*({_CHAT_APPS_PAT})?\s*(?:软件|客户端)?[，,、\s]*(?:并|然后|再)?\s*)?"
-    rf"(?:在|到|开在)\s*(?:当前|这个|那个)(?:的)?(?:聊天页面|聊天窗口|聊天框|聊天页|对话框|输入框|页面|窗口)(?:里|中|上)?[，,、\s]*"
+    rf"(?:"
+    rf"(?:(?:打开|切到|在|开)?\s*(?P<app1>{_CHAT_APPS_PAT})?\s*(?:软件|客户端)?[，,、\s]*(?:并|然后|再)?\s*)?"
+    rf"(?:在|到|开在)\s*(?:当前|目前(?:这个|那个)?|现在(?:这个|那个)?|这个|那个)(?:的)?\s*"
+    rf"(?P<app2>{_CHAT_APPS_PAT})?\s*(?:软件|客户端)?\s*"
+    rf"(?:聊天页面|聊天窗口|聊天框|聊天页|对话框|输入框|页面|窗口)(?:里|中|上)?[，,、\s]*"
+    rf"|"
+    rf"(?:在|到)?\s*(?P<app3>{_CHAT_APPS_PAT})\s*(?:当前|目前|现在)(?:的)?\s*"
+    rf"(?:聊天页面|聊天窗口|聊天框|聊天页|对话框|输入框|页面|窗口)(?:里|中|上)?[，,、\s]*"
+    rf")"
     rf"(?:输入|填入|填上?|写上?|打上?|发送|发一条(?:消息)?|发消息|发)\s*(?:文字|消息|内容)?(?:[，,：:]\s*)?"
-    rf"[「\"“']?(.+?)[」\"”']?[。！!？?]*$",
+    rf"[「\"“']?(?P<msg>.+?)[」\"”']?[。！!？?]*$",
     re.IGNORECASE,
 )
 _CHAT_SELECT_SEND_RE = re.compile(
@@ -153,18 +176,119 @@ def _extract_json_payload(raw_text: str) -> dict[str, Any] | list[Any] | None:
     return None
 
 
+def _has_web_browser_hint(text: str) -> bool:
+    low = (text or "").lower()
+    return any(k in low for k in _WEB_BROWSER_HINTS)
+
+
+def _norm_video_platform(raw: str) -> str:
+    low = (raw or "").strip().lower()
+    if low in ("抖音", "douyin"):
+        return "抖音"
+    if low in ("快手", "kuaishou"):
+        return "快手"
+    return (raw or "").strip()
+
+
+def _normalize_goal_text(text: str) -> str:
+    """Normalize a matching copy of user text (never replaces ActionPlan.goal)."""
+    s = (text or "").strip().strip("。！？，,.!?、；; \t\r\n")
+    s = re.sub(r"^(?:请你?|麻烦你?|帮我|给我)+\s*", "", s)
+    s = _LEADING_OPEN_PLAT_RE.sub(lambda m: f"打开{m.group(1)}", s)
+    s = re.sub(r"[吧啊呢呀哦]+$", "", s).strip()
+    return s
+
+
+def _clean_video_query(raw: str) -> str:
+    q = (raw or "").strip().strip(" 「」\"“”'。！？，,.!?、；;")
+    q = re.sub(r"^(?:结果|一下|随便的|随便|一个|个|一些|关于|打开|开|去|帮我|给我|的)+", "", q).strip()
+    stripped_tail = re.sub(r"(?:的视频|视频|内容|结果|吧|啊|呢|呀|哦)+$", "", q).strip(" 「」\"“”'。！？，,.!?、；;")
+    if stripped_tail:
+        q = stripped_tail
+    return q.strip()
+
+
+def _native_video_search_intent(text: str, *, browser_mode: str = "daily") -> ActionPlan | None:
+    """Detect native Douyin/Kuaishou search or open intents (strictly excluded when web hints exist)."""
+    raw = (text or "").strip()
+    if not raw or _has_web_browser_hint(raw):
+        return None
+    norm = _normalize_goal_text(raw)
+    m_plat = _SHORT_VIDEO_PLAT_RE.search(norm)
+    if not m_plat:
+        return None
+    plat = _norm_video_platform(m_plat.group(1))
+    after_plat = norm[m_plat.end() :]
+    m_verb = _SHORT_VIDEO_SEARCH_VERB_RE.search(after_plat)
+    if m_verb:
+        q = _clean_video_query(after_plat[m_verb.end() :])
+        if q:
+            return ActionPlan(
+                goal=raw,
+                steps=[
+                    GUIAction(
+                        action=ActionType.OPEN_URL,
+                        target=plat,
+                        text=q,
+                        verify_expect=q,
+                        meta={"prefer_native": True},
+                    )
+                ],
+                source="deterministic",
+                browser_mode=browser_mode,  # type: ignore[arg-type]
+            )
+    if _VIDEO_OPEN_ONLY_RE.match(norm):
+        return ActionPlan(
+            goal=raw,
+            steps=[GUIAction(action=ActionType.OPEN_APP, target=plat)],
+            source="deterministic",
+            browser_mode=browser_mode,  # type: ignore[arg-type]
+        )
+    return None
+
+
+def _is_native_video_goal(goal: str) -> bool:
+    return bool(goal and _SHORT_VIDEO_PLAT_RE.search(goal) and not _has_web_browser_hint(goal))
+
+
+def _is_browser_like_open_url(step: GUIAction) -> bool:
+    if step.action != ActionType.OPEN_URL:
+        return False
+    target = (step.url or step.target or "").strip().lower()
+    return target.startswith(("http://", "https://")) or target in ("edge", "chrome", "msedge", "firefox", "浏览器")
+
+
+def _window_matches_chat_app(win: Any, app: str) -> bool:
+    if win is None or not app:
+        return False
+    norm_app = normalize_window_query(app)
+    terms = {norm_app}
+    for alias in _WINDOW_ALIASES.get(norm_app, ()):
+        terms.add(alias.lower())
+        terms.add(alias.lower().removesuffix(".exe"))
+    title = str(getattr(win, "title", "") or "").lower()
+    proc = str(getattr(win, "process", "") or "").lower()
+    proc_stem = proc.removesuffix(".exe")
+    return any(t and (t == proc_stem or t == title or t in proc or t in title) for t in terms)
+
+
 def is_gui_agent_intent(text: str) -> bool:
     """Fast check whether an utterance targets desktop GUI automation."""
     t = (text or "").strip()
     if not t or t.startswith("/"):
         return False
+    norm = _normalize_goal_text(t)
     return bool(
-        _BROWSER_SEARCH_RE.search(t)
+        _native_video_search_intent(t) is not None
+        or _BROWSER_SEARCH_RE.search(t)
+        or _BROWSER_SEARCH_RE.search(norm)
         or _BROWSER_OPEN_ONLY_RE.search(t)
+        or _BROWSER_OPEN_ONLY_RE.search(norm)
         or _VIDEO_SEARCH_RE.search(t)
         or _VIDEO_SWIPE_RE.search(t)
         or _VIDEO_PAUSE_RE.match(t)
         or _CHAT_CURRENT_WINDOW_RE.match(t)
+        or _CHAT_CURRENT_WINDOW_RE.match(norm)
         or _CHAT_SELECT_SEND_RE.match(t)
         or _CHAT_DRAFT_RE.match(t)
         or _CHAT_GIVE_DRAFT_RE.match(t)
@@ -178,6 +302,7 @@ def is_gui_agent_intent(text: str) -> bool:
         or _WIN_MAX_RE.match(t)
         or _WIN_RESTORE_RE.match(t)
         or _OPEN_STANDALONE_APP_RE.match(t)
+        or _OPEN_STANDALONE_APP_RE.match(norm)
         or _SCREENSHOT_RE.match(t)
         or _REPLAY_RE.search(t)
         or _SCROLL_RE.match(t)
@@ -225,41 +350,134 @@ class ActionPlanner:
                 return True
         return False
 
+    def _sanitize_plan(
+        self,
+        goal: str,
+        steps: list[GUIAction],
+        observation: ScreenObservation | None = None,
+        *,
+        allow_chat_send: bool = False,
+    ) -> list[GUIAction]:
+        cleaned: list[GUIAction] = []
+        for step in steps:
+            s = step
+            if not allow_chat_send and s.action == ActionType.CHAT_SEND:
+                s = GUIAction(action=ActionType.ASK_USER, question="要发送这条消息吗？", options=["发送", "取消"])
+            if s.action in (
+                ActionType.FOCUS_WINDOW,
+                ActionType.OPEN_APP,
+                ActionType.CLOSE_WINDOW,
+                ActionType.WINDOW_CONTROL,
+            ):
+                updates: dict[str, Any] = {}
+                if s.target:
+                    norm_t = normalize_window_query(s.target)
+                    if norm_t:
+                        updates["target"] = norm_t
+                if s.match:
+                    norm_m = normalize_window_query(s.match)
+                    if norm_m:
+                        updates["match"] = norm_m
+                if updates:
+                    s = s.model_copy(update=updates)
+            cleaned.append(s)
+
+        # Native Douyin/Kuaishou single-path enforcement (never mix in browser steps)
+        if _is_native_video_goal(goal):
+            has_native_video_step = any(
+                (
+                    s.action == ActionType.OPEN_URL
+                    and (s.target or "").strip().lower() in _SHORT_VIDEO_PLATFORMS
+                )
+                or (
+                    s.action == ActionType.OPEN_APP
+                    and (s.target or "").strip().lower() in _SHORT_VIDEO_PLATFORMS
+                )
+                for s in cleaned
+            )
+            if has_native_video_step:
+                native_steps: list[GUIAction] = []
+                for s in cleaned:
+                    if s.action in (ActionType.BROWSER_READ_TOP, ActionType.BROWSER_TAB):
+                        continue
+                    if _is_browser_like_open_url(s):
+                        continue
+                    if s.action == ActionType.OPEN_URL and (s.target or "").strip().lower() in _SHORT_VIDEO_PLATFORMS:
+                        s = s.model_copy(update={"meta": {**s.meta, "prefer_native": True}})
+                        native_steps.append(s)
+                    elif s.action == ActionType.OPEN_APP and (s.target or "").strip().lower() in _SHORT_VIDEO_PLATFORMS:
+                        native_steps.append(s)
+                    elif s.action == ActionType.VIDEO_SWIPE:
+                        native_steps.append(s)
+                if native_steps:
+                    cleaned = native_steps
+
+        # Drop redundant FOCUS_WINDOW right before CHAT_DRAFT when that chat app is already foreground
+        active_win = getattr(observation, "active_window", None) if observation is not None else None
+        if active_win is not None and len(cleaned) >= 2:
+            pruned: list[GUIAction] = []
+            for idx, s in enumerate(cleaned):
+                if (
+                    s.action == ActionType.FOCUS_WINDOW
+                    and idx + 1 < len(cleaned)
+                    and cleaned[idx + 1].action == ActionType.CHAT_DRAFT
+                ):
+                    next_app = (cleaned[idx + 1].app or "").strip()
+                    foc_target = (s.match or s.target or "").strip()
+                    same_app = bool(
+                        foc_target
+                        and next_app
+                        and (
+                            normalize_window_query(foc_target) == normalize_window_query(next_app)
+                            or _norm_chat_app(foc_target) == _norm_chat_app(next_app)
+                        )
+                    )
+                    if same_app and _window_matches_chat_app(active_win, next_app):
+                        continue
+                pruned.append(s)
+            cleaned = pruned
+
+        return cleaned
+
+    def _build_fast_plan(self, goal: str, steps: list[GUIAction], browser_mode: str, *, allow_chat_send: bool = False) -> ActionPlan:
+        safe_steps = self._sanitize_plan(goal, steps, allow_chat_send=allow_chat_send)
+        return ActionPlan(goal=goal, steps=safe_steps, source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+
     def parse_fast_plan(self, user_text: str, *, has_active_draft: bool = False) -> ActionPlan | None:
         raw = (user_text or "").strip()
         if not raw:
             return None
+        norm_raw = _normalize_goal_text(raw)
         browser_mode = "managed" if _MANAGED_BROWSER_RE.search(raw) else self.default_browser_mode
 
         # Pending draft follow-up commands
         if has_active_draft:
             if _CONFIRM_SEND_RE.match(raw):
-                return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.CHAT_SEND)], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+                return self._build_fast_plan(raw, [GUIAction(action=ActionType.CHAT_SEND)], browser_mode, allow_chat_send=True)
             if _READ_DRAFT_RE.match(raw):
-                return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.CHAT_READ_DRAFT)], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+                return self._build_fast_plan(raw, [GUIAction(action=ActionType.CHAT_READ_DRAFT)], browser_mode)
             if _CLEAR_ONLY_RE.match(raw):
-                return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.CHAT_CLEAR, text="")], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+                return self._build_fast_plan(raw, [GUIAction(action=ActionType.CHAT_CLEAR, text="")], browser_mode)
             m_rt = _CLEAR_RETYPE_RE.match(raw)
             if m_rt and m_rt.group(1).strip():
-                return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.CHAT_CLEAR, text=m_rt.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+                return self._build_fast_plan(raw, [GUIAction(action=ActionType.CHAT_CLEAR, text=m_rt.group(1).strip())], browser_mode)
 
         # Screenshot
         m_shot = _SCREENSHOT_RE.match(raw)
         if m_shot:
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.SCREENSHOT, path=(m_shot.group(1) or "").strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.SCREENSHOT, path=(m_shot.group(1) or "").strip())], browser_mode)
 
         # Current open chat window draft (ALWAYS contact="", NEVER auto-send!)
-        m_cur_chat = _CHAT_CURRENT_WINDOW_RE.match(raw)
+        m_cur_chat = _CHAT_CURRENT_WINDOW_RE.match(raw) or _CHAT_CURRENT_WINDOW_RE.match(norm_raw)
         if m_cur_chat:
-            app_raw = (m_cur_chat.group(1) or "").strip()
+            app_raw = (m_cur_chat.group("app1") or m_cur_chat.group("app2") or m_cur_chat.group("app3") or "").strip()
             app = _norm_chat_app(app_raw) if app_raw else ""
-            msg = _strip_no_send(re.sub(r"[，,、\s]*(?:并|然后|再)?(?:发送|发出去|发过去)$", "", m_cur_chat.group(2)).strip())
+            msg = _strip_no_send(re.sub(r"[，,、\s]*(?:并|然后|再)?(?:发送|发出去|发过去)$", "", m_cur_chat.group("msg")).strip())
             if msg:
-                return ActionPlan(
-                    goal=raw,
-                    steps=[GUIAction(action=ActionType.CHAT_DRAFT, app=app, contact="", text=msg)],
-                    source="deterministic",
-                    browser_mode=browser_mode,  # type: ignore[arg-type]
+                return self._build_fast_plan(
+                    raw,
+                    [GUIAction(action=ActionType.CHAT_DRAFT, app=app, contact="", text=msg)],
+                    browser_mode,
                 )
 
         # 5 Chat apps -> ALWAYS chat_draft (NEVER auto-send!)
@@ -269,11 +487,10 @@ class ActionPlanner:
             contact = m_chat.group(2).strip(" 「」\"“”'，,的聊天框对话框里中")
             msg = _strip_no_send(re.sub(r"[，,、\s]*(?:并|然后|再)?(?:发送|发出去|发过去)$", "", m_chat.group(3)).strip())
             if msg:
-                return ActionPlan(
-                    goal=raw,
-                    steps=[GUIAction(action=ActionType.CHAT_DRAFT, app=app, contact=contact, text=msg)],
-                    source="deterministic",
-                    browser_mode=browser_mode,  # type: ignore[arg-type]
+                return self._build_fast_plan(
+                    raw,
+                    [GUIAction(action=ActionType.CHAT_DRAFT, app=app, contact=contact, text=msg)],
+                    browser_mode,
                 )
 
         # Contact selection without explicit app name (e.g. "选中我的手机发送你真帅")
@@ -284,11 +501,10 @@ class ActionPlanner:
             contact = m_sel.group(2).strip(" 「」\"“”'，,的聊天框对话框里中")
             msg = _strip_no_send(re.sub(r"[，,、\s]*(?:并|然后|再)?(?:发送|发出去|发过去)$", "", m_sel.group(3)).strip())
             if contact and msg:
-                return ActionPlan(
-                    goal=raw,
-                    steps=[GUIAction(action=ActionType.CHAT_DRAFT, app=app, contact=contact, text=msg)],
-                    source="deterministic",
-                    browser_mode=browser_mode,  # type: ignore[arg-type]
+                return self._build_fast_plan(
+                    raw,
+                    [GUIAction(action=ActionType.CHAT_DRAFT, app=app, contact=contact, text=msg)],
+                    browser_mode,
                 )
 
         # Close window (always flagged high-risk requiring confirmation)
@@ -296,21 +512,21 @@ class ActionPlanner:
         if m_cw and "标签" not in raw:
             tgt = m_cw.group(1).strip()
             if tgt:
-                return ActionPlan(
-                    goal=raw,
-                    steps=[GUIAction(action=ActionType.CLOSE_WINDOW, target=tgt)],
-                    source="deterministic",
-                    browser_mode=browser_mode,  # type: ignore[arg-type]
-                )
+                return self._build_fast_plan(raw, [GUIAction(action=ActionType.CLOSE_WINDOW, target=tgt)], browser_mode)
 
-        # Short video search (抖音 / 快手 — prefer native installed desktop client unless user asks for web!)
-        m_vid = _VIDEO_SEARCH_RE.match(raw)
+        # Short video native search / open (BEFORE browser search regex!)
+        native_vid_plan = _native_video_search_intent(raw, browser_mode=browser_mode)
+        if native_vid_plan is not None:
+            return self._build_fast_plan(raw, native_vid_plan.steps, browser_mode)
+
+        # Short video explicit search (e.g. web version "打开网页版抖音搜索vivo手机")
+        m_vid = _VIDEO_SEARCH_RE.match(raw) or _VIDEO_SEARCH_RE.match(norm_raw)
         if m_vid:
-            plat, q = m_vid.group(1).strip(), m_vid.group(2).strip()
-            prefer_web = any(k in raw.lower() for k in ("网页版", "浏览器", "edge", "chrome"))
-            return ActionPlan(
-                goal=raw,
-                steps=[
+            plat, q = _norm_video_platform(m_vid.group(1)), _clean_video_query(m_vid.group(2))
+            prefer_web = _has_web_browser_hint(raw)
+            return self._build_fast_plan(
+                raw,
+                [
                     GUIAction(
                         action=ActionType.OPEN_URL,
                         target=plat,
@@ -319,8 +535,7 @@ class ActionPlanner:
                         meta={"prefer_native": not prefer_web},
                     )
                 ],
-                source="deterministic",
-                browser_mode=browser_mode,  # type: ignore[arg-type]
+                browser_mode,
             )
 
         # Short video swipe
@@ -328,94 +543,102 @@ class ActionPlanner:
         if m_sw:
             verb, num = m_sw.group(1), m_sw.group(2)
             direction = "up" if any(k in verb for k in ("上滑", "往上", "向上", "上一个")) else "down"
-            return ActionPlan(
-                goal=raw,
-                steps=[GUIAction(action=ActionType.VIDEO_SWIPE, direction=direction, amount=_parse_count(num))],  # type: ignore[arg-type]
-                source="deterministic",
-                browser_mode=browser_mode,  # type: ignore[arg-type]
+            return self._build_fast_plan(
+                raw,
+                [GUIAction(action=ActionType.VIDEO_SWIPE, direction=direction, amount=_parse_count(num))],  # type: ignore[arg-type]
+                browser_mode,
             )
 
         if _VIDEO_PAUSE_RE.match(raw):
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.HOTKEY, keys=["space"])], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.HOTKEY, keys=["space"])], browser_mode)
 
         # Browser search (e.g. "打开浏览器，哔哩哔哩搜索vivo手机")
-        m_bs = _BROWSER_SEARCH_RE.search(raw)
+        m_bs = _BROWSER_SEARCH_RE.search(raw) or _BROWSER_SEARCH_RE.search(norm_raw)
         if m_bs:
             site, q = m_bs.group(1).strip(), m_bs.group(2).strip()
-            return ActionPlan(
-                goal=raw,
-                steps=[
-                    GUIAction(action=ActionType.OPEN_URL, target=site, text=q, verify_expect=q),
+            is_short_vid = site.lower() in _SHORT_VIDEO_PLATFORMS
+            if is_short_vid and not _has_web_browser_hint(raw):
+                return self._build_fast_plan(
+                    raw,
+                    [
+                        GUIAction(
+                            action=ActionType.OPEN_URL,
+                            target=_norm_video_platform(site),
+                            text=_clean_video_query(q),
+                            verify_expect=_clean_video_query(q),
+                            meta={"prefer_native": True},
+                        )
+                    ],
+                    browser_mode,
+                )
+            open_meta = {"prefer_native": False} if is_short_vid else {}
+            return self._build_fast_plan(
+                raw,
+                [
+                    GUIAction(action=ActionType.OPEN_URL, target=site, text=q, verify_expect=q, meta=open_meta),
                     GUIAction(action=ActionType.BROWSER_READ_TOP, text=q, amount=3),
                 ],
-                source="deterministic",
-                browser_mode=browser_mode,  # type: ignore[arg-type]
+                browser_mode,
             )
 
-        m_bo = _BROWSER_OPEN_ONLY_RE.search(raw)
+        m_bo = _BROWSER_OPEN_ONLY_RE.search(raw) or _BROWSER_OPEN_ONLY_RE.search(norm_raw)
         if m_bo:
             site = (m_bo.group(1) or m_bo.group(2) or "").strip()
-            has_browser_hint = any(k in raw.lower() for k in ("浏览器", "网页版", "edge", "chrome"))
-            if site.lower() in ("抖音", "douyin", "快手", "kuaishou") and not has_browser_hint:
-                return ActionPlan(
-                    goal=raw,
-                    steps=[GUIAction(action=ActionType.OPEN_APP, target=site)],
-                    source="deterministic",
-                    browser_mode=browser_mode,  # type: ignore[arg-type]
+            has_browser_hint = _has_web_browser_hint(raw)
+            if site.lower() in _SHORT_VIDEO_PLATFORMS and not has_browser_hint:
+                return self._build_fast_plan(
+                    raw,
+                    [GUIAction(action=ActionType.OPEN_APP, target=_norm_video_platform(site))],
+                    browser_mode,
                 )
-            return ActionPlan(
-                goal=raw,
-                steps=[GUIAction(action=ActionType.OPEN_URL, target=site)],
-                source="deterministic",
-                browser_mode=browser_mode,  # type: ignore[arg-type]
-            )
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.OPEN_URL, target=site)], browser_mode)
 
         # Scroll & browser tabs
         m_sc = _SCROLL_RE.match(raw)
         if m_sc:
             w = m_sc.group(1)
             d = "bottom" if "底" in w else ("top" if "顶" in w else ("up" if "上" in w else "down"))
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.SCROLL, direction=d, amount=1)], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.SCROLL, direction=d, amount=1)], browser_mode)
 
         m_tb = _TAB_RE.match(raw)
         if m_tb:
             w = m_tb.group(1)
             op = "new" if "新" in w else ("close" if "关" in w else ("switch" if "切" in w else ("refresh" if "刷新" in w else "back")))
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.BROWSER_TAB, operation=op)], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.BROWSER_TAB, operation=op)], browser_mode)
 
         # Open specific file (before folder)
         m_file = _FILE_RE.match(raw)
         if m_file:
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.OPEN_FILE, path=m_file.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.OPEN_FILE, path=m_file.group(1).strip())], browser_mode)
 
         # Standalone apps (BEFORE folder regex so "打开我桌面上的抖音软件" never misroutes to OPEN_FOLDER!)
-        m_app = _OPEN_STANDALONE_APP_RE.match(raw)
+        m_app = _OPEN_STANDALONE_APP_RE.match(raw) or _OPEN_STANDALONE_APP_RE.match(norm_raw)
         if m_app:
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.OPEN_APP, target=m_app.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.OPEN_APP, target=m_app.group(1).strip())], browser_mode)
 
         # Open folder
         m_fold = _FOLDER_RE.match(raw)
         if m_fold:
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.OPEN_FOLDER, path=m_fold.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.OPEN_FOLDER, path=m_fold.group(1).strip())], browser_mode)
 
         # Focus window / window controls (unified via ActionExecutor)
         if _WIN_MIN_ALL_RE.match(raw):
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.WINDOW_CONTROL, operation="minimize_all")], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.WINDOW_CONTROL, operation="minimize_all")], browser_mode)
         if _WIN_LIST_RE.match(raw):
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.WINDOW_CONTROL, operation="list")], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.WINDOW_CONTROL, operation="list")], browser_mode)
         m_min = _WIN_MIN_RE.match(raw)
         if m_min and m_min.group(1).strip():
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.WINDOW_CONTROL, operation="minimize", target=m_min.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.WINDOW_CONTROL, operation="minimize", target=m_min.group(1).strip())], browser_mode)
         m_max = _WIN_MAX_RE.match(raw)
         if m_max and m_max.group(1).strip():
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.WINDOW_CONTROL, operation="maximize", target=m_max.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.WINDOW_CONTROL, operation="maximize", target=m_max.group(1).strip())], browser_mode)
         m_res = _WIN_RESTORE_RE.match(raw)
         if m_res and m_res.group(1).strip():
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.WINDOW_CONTROL, operation="restore", target=m_res.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.WINDOW_CONTROL, operation="restore", target=m_res.group(1).strip())], browser_mode)
 
         m_foc = _FOCUS_RE.match(raw)
         if m_foc:
-            return ActionPlan(goal=raw, steps=[GUIAction(action=ActionType.FOCUS_WINDOW, match=m_foc.group(1).strip())], source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.FOCUS_WINDOW, match=m_foc.group(1).strip())], browser_mode)
 
         return None
 
@@ -429,7 +652,17 @@ class ActionPlanner:
     ) -> ActionPlan:
         fast = self.parse_fast_plan(user_text, has_active_draft=has_active_draft)
         if fast is not None:
-            return fast
+            allow_send = bool(has_active_draft and len(fast.steps) == 1 and fast.steps[0].action == ActionType.CHAT_SEND)
+            return fast.model_copy(
+                update={
+                    "steps": self._sanitize_plan(
+                        user_text,
+                        fast.steps,
+                        observation=observation,
+                        allow_chat_send=allow_send,
+                    )
+                }
+            )
         if self.llm is None:
             raise ValueError(f"无法直接解析指令且未配置 LLM 规划器：{user_text}")
         return await self._plan_with_llm(user_text, observation, token=token)
@@ -457,7 +690,12 @@ class ActionPlanner:
             "video_swipe(direction,amount), open_folder(path), open_file(path), click(by,value,anchor), "
             "type(text,method), hotkey(keys), scroll(direction,amount), wait(until,value,timeout_s), "
             "clipboard(operation,text), screenshot(path), speak(text), ask_user(question,options)。\n"
-            "安全铁律：发消息只能规划 chat_draft（填完停住），禁止直接规划 chat_send！"
+            "安全铁律：发消息只能规划 chat_draft（填完停住），禁止直接规划 chat_send！\n"
+            "硬规则：\n"
+            "1. 抖音/快手搜索未明说“网页版/浏览器/edge/chrome”时，一律只规划单步原生 open_url（meta.prefer_native=true），禁止追加 browser_read_top 或任何浏览器步骤！\n"
+            "2. 在当前聊天框发消息时，只规划单步 chat_draft(app, contact=\"\", text)，不要先规划 focus_window；窗口名/应用名禁止照抄屏幕摘要里的「标题(进程名)」格式（例如写 qq，不要写 QQ(QQ.exe)）。\n"
+            "示例1（开抖音并搜索vivo手机）：{\"steps\":[{\"action\":\"open_url\",\"target\":\"抖音\",\"text\":\"vivo手机\",\"verify_expect\":\"vivo手机\",\"meta\":{\"prefer_native\":true}}]}\n"
+            "示例2（在目前的QQ聊天框里发送你真帅）：{\"steps\":[{\"action\":\"chat_draft\",\"app\":\"qq\",\"contact\":\"\",\"text\":\"你真帅\"}]}"
         )
         user_prompt = f"用户目标：{goal}\n当前屏幕状态：\n{screen_summary}\n"
         if extra_context:
@@ -480,13 +718,7 @@ class ActionPlanner:
                 if isinstance(raw_steps, list) and raw_steps:
                     try:
                         actions = [GUIAction.from_json_dict(item) for item in raw_steps]
-                        # Enforce safety: never allow LLM planner to auto-emit chat_send directly
-                        safe_actions = [
-                            GUIAction(action=ActionType.ASK_USER, question="要发送这条消息吗？", options=["发送", "取消"])
-                            if a.action == ActionType.CHAT_SEND
-                            else a
-                            for a in actions
-                        ]
+                        safe_actions = self._sanitize_plan(goal, actions, observation=observation)
                         return ActionPlan(goal=goal, steps=safe_actions, source=source, browser_mode=self.default_browser_mode)  # type: ignore[arg-type]
                     except Exception:
                         pass
@@ -517,12 +749,14 @@ class ActionPlanner:
                 else:
                     updated.append(step)
             if patched:
-                return ActionPlan(goal=f"{original_goal}（改为发给{new_contact}）", steps=updated, source="replan", browser_mode=self.default_browser_mode)  # type: ignore[arg-type]
+                sanitized = self._sanitize_plan(original_goal, updated, observation=observation)
+                return ActionPlan(goal=f"{original_goal}（改为发给{new_contact}）", steps=sanitized, source="replan", browser_mode=self.default_browser_mode)  # type: ignore[arg-type]
 
         # If correction itself is a clear fast plan (e.g. "改成打开B站搜xxx"), apply directly
         fast = self.parse_fast_plan(correction)
         if fast is not None:
-            return fast.model_copy(update={"source": "replan"})
+            sanitized = self._sanitize_plan(correction, fast.steps, observation=observation)
+            return fast.model_copy(update={"steps": sanitized, "source": "replan"})
 
         if self.llm is not None:
             extra = (

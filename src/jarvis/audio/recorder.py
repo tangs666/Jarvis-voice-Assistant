@@ -7,7 +7,7 @@ import re
 import threading
 import time
 import unicodedata
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -24,7 +24,10 @@ _ECHO_FILLERS = frozenset(
     {"吧", "啊", "嗯", "哦", "呢", "的", "了", "呵", "哈", "唔", "额", "好", "好的", "ok", "okay", "hi", "hithere", "host"}
 )
 _ALWAYS_BYPASS_ECHO_STOP = frozenset({"停", "暂停", "停一下", "停止", "取消", "stop", "wait", "pause", "cancel"})
-_REPEATED_STOP_RE = re.compile(r"^(?:停|听一听|停一下|别说|不要说|别念|安静|闭嘴|打住|暂停|停止|算了|stop)+[啊呀吧啦了]*$", re.IGNORECASE)
+_REPEATED_STOP_RE = re.compile(
+    r"^(?:停|停一下|先停一下|停下来|别说了?|不要说了?|别念了?|闭嘴|暂停|停止|stop)+[啊呀吧啦了]*$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -37,7 +40,7 @@ class _UtteranceJob:
 
 
 def is_interrupt_only_command(text: str, interrupt_keywords: list[str]) -> bool:
-    """Return True if utterance is purely a stop/interrupt command rather than a new query."""
+    """Return True if utterance is purely a strong stop/interrupt command rather than a new query."""
     cleaned = text.strip().strip("。！？，,.!?、；; \t\r\n").lower()
     if not cleaned or len(cleaned) > 10:
         return False
@@ -45,11 +48,7 @@ def is_interrupt_only_command(text: str, interrupt_keywords: list[str]) -> bool:
         return True
     for raw_kw in interrupt_keywords:
         kw = raw_kw.strip().lower()
-        if not kw:
-            continue
-        if cleaned == kw:
-            return True
-        if len(kw) >= 2 and kw in cleaned and len(cleaned) <= len(kw) + 2:
+        if kw and cleaned == kw:
             return True
     return False
 
@@ -57,6 +56,20 @@ def is_interrupt_only_command(text: str, interrupt_keywords: list[str]) -> bool:
 def _normalize_echo_text(text: str) -> str:
     normalized = unicodedata.normalize("NFKC", text or "").lower()
     return "".join(ch for ch in normalized if ch.isalnum())
+
+
+def _echo_overlap_score(partial: str, playback_text: str) -> float:
+    """Return fraction of normalized partial chars covered by playback text (1.0 if substring)."""
+    p = _normalize_echo_text(partial)
+    if not p:
+        return 1.0
+    ref = _normalize_echo_text(playback_text)
+    if not ref:
+        return 0.0
+    if p in ref:
+        return 1.0
+    overlap = sum((Counter(p) & Counter(ref)).values())
+    return overlap / len(p)
 
 
 def is_tts_echo(
@@ -79,10 +92,12 @@ def is_tts_echo(
         return False
     if value in reply:
         return True
+    if len(value) <= 2:
+        return True
+    if _echo_overlap_score(text, reference) >= threshold:
+        return True
     if len(value) < 5:
         return value in _ECHO_FILLERS
-    if len(value) == 1:
-        return False
     matches = sum(value[i - 1 : i + 1] in reply for i in range(1, len(value)))
     return matches >= (len(value) - 1) * threshold
 
@@ -163,6 +178,9 @@ class AudioRecorder:
         self._pending_deadline = 0.0
         self._speaking_mic_floor = 0.012
         self._barge_loud_frames = 0
+        self._probe_non_echo_streak = 0
+        self._probe_last_non_echo_norm = ""
+        self._last_rms = 0.0
         self._ptt_active = False
         self._ptt_frames: list[np.ndarray] = []
         self._ptt_started_stream = False
@@ -558,8 +576,69 @@ class AudioRecorder:
         self._playback_capture_active = False
         self._playback_barge_confirmed = False
         self._barge_loud_frames = 0
+        self._probe_non_echo_streak = 0
+        self._probe_last_non_echo_norm = ""
         self._barge_loud_buffer.clear()
         self._barge_preroll.clear()
+
+    def _is_strong_probe_stop(self, text: str) -> bool:
+        norm = _normalize_echo_text(text)
+        if not norm:
+            return False
+        if norm in _ALWAYS_BYPASS_ECHO_STOP:
+            return True
+        return is_interrupt_only_command(text, self.config.interrupt_keywords)
+
+    def _evaluate_probe_partial(self, partial: str, *, rms: float = 0.0, dynamic_thr: float = 0.0) -> str | None:
+        """Return confirmed interrupt reason ('voice_keyword:...' or 'voice_barge_in') or None."""
+        cleaned = (partial or "").strip()
+        if not cleaned:
+            return None
+        if self._is_strong_probe_stop(cleaned):
+            if self._on_log:
+                self._on_log(
+                    f"打断确认（强词）: text={cleaned[:16]} rms={rms:.4f} thr={dynamic_thr:.4f}",
+                    "INFO",
+                )
+            return f"voice_keyword:{cleaned}"
+
+        normalized = _normalize_echo_text(cleaned)
+        min_chars = max(1, int(getattr(self.config, "barge_in_min_chars", 4)))
+        if len(normalized) < min_chars:
+            self._probe_non_echo_streak = 0
+            self._probe_last_non_echo_norm = ""
+            return None
+
+        playback_ref = self._playback_text()
+        if self._is_playback_echo(cleaned):
+            self._probe_non_echo_streak = 0
+            self._probe_last_non_echo_norm = ""
+            if self._on_log:
+                self._on_log(
+                    f"忽略回声候选: partial={cleaned[:20]} rms={rms:.4f} thr={dynamic_thr:.4f} ref={playback_ref[:24]}",
+                    "INFO",
+                )
+            return None
+
+        if self._probe_last_non_echo_norm and (
+            normalized == self._probe_last_non_echo_norm
+            or normalized.startswith(self._probe_last_non_echo_norm)
+            or self._probe_last_non_echo_norm.startswith(normalized)
+        ):
+            self._probe_non_echo_streak += 1
+        else:
+            self._probe_non_echo_streak = 1
+        self._probe_last_non_echo_norm = normalized
+
+        if self._probe_non_echo_streak >= 2:
+            if self._on_log:
+                self._on_log(
+                    f"打断确认（稳定非回声）: partial={cleaned[:20]} streak={self._probe_non_echo_streak} "
+                    f"rms={rms:.4f} thr={dynamic_thr:.4f} ref={playback_ref[:24]}",
+                    "INFO",
+                )
+            return "voice_barge_in"
+        return None
 
     def _finish_task_speech(self) -> None:
         if self._task_speech_active:
@@ -598,18 +677,39 @@ class AudioRecorder:
 
     def _handle_speaking_frame(self, frame: np.ndarray) -> bool:
         """Collect a possible interruption without treating speaker echo as a command."""
+        rms = float(np.sqrt(np.mean(frame * frame)))
+        self._last_rms = rms
+        dynamic_thr = min(0.060, max(self.config.barge_in_threshold, self._speaking_mic_floor * 1.85 + 0.010))
+        # Always adapt mic-side floor during playback (slower upward attack so a 3-4 frame
+        # human onset never chokes its own threshold, while sustained echo still adapts upward).
+        if rms >= dynamic_thr:
+            self._speaking_mic_floor = min(0.045, self._speaking_mic_floor * 0.98 + rms * 0.02)
+        else:
+            self._speaking_mic_floor = min(0.038, self._speaking_mic_floor * 0.88 + rms * 0.12)
+
         partial = ""
+        echo_guard = getattr(self.config, "echo_suppression_enabled", True)
         if self.asr.supports_streaming_partial:
             partial = self._asr_feed_partial(frame, channel="probe")
-            if partial and any(kw.lower() in partial.lower() for kw in self.config.interrupt_keywords):
+            if self._is_strong_probe_stop(partial):
                 self._playback_capture_active = True
                 self._confirm_playback_barge(f"voice_keyword:{partial}")
                 return True
+            if echo_guard and partial:
+                probe_reason = self._evaluate_probe_partial(partial, rms=rms, dynamic_thr=dynamic_thr)
+                if probe_reason is not None:
+                    carry = list(self._barge_preroll) + list(self._barge_loud_buffer) + [frame.copy()]
+                    self._barge_loud_frames = 0
+                    self._barge_loud_buffer.clear()
+                    self._barge_preroll.clear()
+                    if probe_reason == "voice_barge_in" and carry:
+                        self._vad.seed_speech(carry)
+                        self._was_in_speech = True
+                    self._playback_capture_active = True
+                    self._confirm_playback_barge(probe_reason)
+                    return True
 
         if self._enable_energy_barge_in:
-            rms = float(np.sqrt(np.mean(frame * frame)))
-            # Mic-side floor remains independent from the digital playback RMS.
-            dynamic_thr = min(0.060, max(self.config.barge_in_threshold, self._speaking_mic_floor * 1.85 + 0.010))
             if rms >= dynamic_thr:
                 self._barge_loud_frames += 1
                 self._barge_loud_buffer.append(frame.copy())
@@ -622,25 +722,21 @@ class AudioRecorder:
                     self._was_in_speech = True
                     self._playback_capture_active = True
 
-                    echo_guard = getattr(self.config, "echo_suppression_enabled", True)
-                    min_chars = getattr(self.config, "barge_in_min_chars", 2)
                     if echo_guard:
-                        # Energy creates a candidate only. Vosk can confirm a human
-                        # interruption from a non-echo partial; final ASR is the fallback.
-                        if (
-                            len(_normalize_echo_text(partial)) >= min_chars
-                            and not self._is_playback_echo(partial)
-                        ):
-                            self._confirm_playback_barge()
-                        elif self._on_status:
-                            self._on_status("🎙️ 正在确认你的插话...")
+                        # Energy creates a silent candidate only; never show "正在确认你的插话..." or
+                        # invoke on_barge_in until probe text passes non-echo + stability checks.
+                        if self._on_log:
+                            playback_ref = self._playback_text()
+                            self._on_log(
+                                f"播报期能量候选（静默等待确认）: rms={rms:.4f} thr={dynamic_thr:.4f} "
+                                f"partial={partial[:16]} ref={playback_ref[:24]}",
+                                "INFO",
+                            )
                     else:
-                        self._confirm_playback_barge()
+                        self._confirm_playback_barge("voice_barge_in")
                     return True
                 return False
 
-            # Update mic-side noise/echo floor slowly on non-barge frames.
-            self._speaking_mic_floor = min(0.038, self._speaking_mic_floor * 0.88 + rms * 0.12)
             if self._barge_loud_buffer:
                 for prev in self._barge_loud_buffer:
                     self._barge_preroll.append(prev)
@@ -705,22 +801,35 @@ class AudioRecorder:
             return
 
         interrupt_only = bool(text and is_interrupt_only_command(text, self.config.interrupt_keywords))
+        task_active = bool(self._is_task_active_fn and self._is_task_active_fn())
         in_echo_protect = (
             not from_ptt
             and self._echo_protect_until > 0.0
             and time.monotonic() <= self._echo_protect_until
         )
         if (during_playback or in_echo_protect) and text:
+            norm_text = _normalize_echo_text(text)
+            is_short_non_stop = len(norm_text) <= 2 and norm_text not in _ALWAYS_BYPASS_ECHO_STOP
             if (
                 getattr(self.config, "echo_suppression_enabled", True)
                 and not interrupt_only
-                and self._is_playback_echo(text)
+                and (is_short_non_stop or self._is_playback_echo(text))
             ):
+                if self._on_log:
+                    self._on_log(
+                        f"已忽略回声/短片断: text={text[:24]} rms={self._last_rms:.4f} ref={self._playback_text()[:24]}",
+                        "INFO",
+                    )
                 if self._on_status:
                     self._on_status("已忽略扬声器回声，继续播报...")
                 return
             if during_playback and not barge_in_confirmed and not interrupt_only:
                 self._last_barge_in_ts = time.monotonic()
+                if self._on_log:
+                    self._on_log(
+                        f"打断确认（终态非回声）: text={text[:24]} rms={self._last_rms:.4f} ref={self._playback_text()[:24]}",
+                        "INFO",
+                    )
                 if self._on_barge_in:
                     self._on_barge_in(f"voice_confirmed:{text[:24]}")
                 if self._on_status:
@@ -741,10 +850,22 @@ class AudioRecorder:
                     return
 
         if interrupt_only:
-            if self._on_barge_in:
-                self._on_barge_in(f"voice_stop:{text}")
-            if self._on_status:
-                self._on_status("⏹ 已按你的要求停止播报")
+            if during_playback or in_echo_protect or task_active:
+                if self._on_log:
+                    self._on_log(
+                        f"触发语音强词打断: word={text} rms={self._last_rms:.4f} "
+                        f"playback={during_playback} task_active={task_active}",
+                        "INFO",
+                    )
+                if self._on_barge_in:
+                    self._on_barge_in(f"voice_stop:{text}")
+                if self._on_status:
+                    self._on_status("⏹ 已按你的要求停止播报")
+            elif self._on_log:
+                self._on_log(
+                    f"忽略待命期强词（非播报且无任务）: word={text} rms={self._last_rms:.4f}",
+                    "INFO",
+                )
             return
 
         # Speaker voiceprint lock verification (skipped when physically holding Spacebar PTT)
@@ -829,15 +950,13 @@ class AudioRecorder:
 
         if self._playback_capture_active and not self._playback_barge_confirmed:
             if self.asr.supports_streaming_partial:
+                rms = float(np.sqrt(np.mean(frame * frame)))
+                self._last_rms = rms
+                dynamic_thr = min(0.060, max(self.config.barge_in_threshold, self._speaking_mic_floor * 1.85 + 0.010))
                 partial = self._asr_feed_partial(frame, channel="probe")
-                normalized = _normalize_echo_text(partial)
-                is_stop = partial and any(kw.lower() in partial.lower() for kw in self.config.interrupt_keywords)
-                if is_stop or (
-                    len(normalized) >= getattr(self.config, "barge_in_min_chars", 2)
-                    and not self._is_playback_echo(partial)
-                ):
-                    reason = f"voice_keyword:{partial}" if is_stop else "voice_barge_in"
-                    self._confirm_playback_barge(reason)
+                probe_reason = self._evaluate_probe_partial(partial, rms=rms, dynamic_thr=dynamic_thr)
+                if probe_reason is not None:
+                    self._confirm_playback_barge(probe_reason)
 
         if self._was_speaking:
             self._was_speaking = False

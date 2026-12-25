@@ -44,10 +44,10 @@ from jarvis.os_control.browser_cdp import EdgeCDPController
 from jarvis.os_control.desktop import DesktopController
 from jarvis.os_control.windows import AppLauncher, resolve_app_executable, resolve_known_folder
 
-_INTERRUPT_MODIFY_RE = re.compile(r"(停一下|等一下|等等|停|不对|改成|换成|改为|别发|先别|取消|算了)")
+_INTERRUPT_MODIFY_RE = re.compile(r"(停一下|停止|停下来|等一下|等等|不对|改成|换成|改为|别发|先别|取消|算了)")
 _PROGRESS_QUERY_RE = re.compile(r"(到哪了|到哪步|进度|在干嘛|在干什么|还要多久|卡住了?吗|做到哪)")
 _ACTION_VERB_RE = re.compile(r"(打开|关闭|搜索|发送|输入|点击|下载|播放|切换|改成|换成)")
-_PURE_PAUSE_RE = re.compile(r"^(?:停|停一下|先停一下|等一下|等等|暂停|先别动|慢着)[吧啊呀。！!\s]*$")
+_PURE_PAUSE_RE = re.compile(r"^(?:停一下|先停一下|停止|停下来|等一下|等等|暂停|先别动|慢着)[吧啊呀。！!\s]*$")
 _RESUME_RE = re.compile(r"^(?:继续|你继续|你继续吧|恢复|接着做|继续执行)[吧啊呀。！!\s]*$")
 _SUPPLEMENT_RE = re.compile(r"(顺便|再帮我|还要|同时|顺带)")
 _REPLAY_QUERY_RE = re.compile(r"(刚才那几步|重放给我看|操作回放|回放一下|重放步骤)")

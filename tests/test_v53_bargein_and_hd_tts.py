@@ -67,10 +67,12 @@ def test_barge_in_triggers_under_loud_digital_playback() -> None:
 
 def test_interrupt_only_commands_stop_without_submitting_turn() -> None:
     kws = AudioConfig().interrupt_keywords
-    assert is_interrupt_only_command("停一停。", kws) is True
-    assert is_interrupt_only_command("听一听", kws) is True
+    assert is_interrupt_only_command("停一下。", kws) is True
+    assert is_interrupt_only_command("停止", kws) is True
     assert is_interrupt_only_command("别说了！", kws) is True
     assert is_interrupt_only_command("停", kws) is True
+    assert is_interrupt_only_command("停一停。", kws) is False
+    assert is_interrupt_only_command("听一听", kws) is False
     assert is_interrupt_only_command("停车场在哪里", kws) is False
     assert is_interrupt_only_command("等一下帮我查今天天气", kws) is False
 
@@ -89,22 +91,23 @@ def test_interrupt_only_commands_stop_without_submitting_turn() -> None:
     transcripts: list[str] = []
     rec = AudioRecorder(
         cfg,
-        _SeqASR(["停一停。", "停车场在哪里"]),
+        _SeqASR(["停一下。", "停车场在哪里"]),
         on_barge_in=barge_reasons.append,
         on_transcript=transcripts.append,
         is_speaking_fn=lambda: False,
+        is_task_active_fn=lambda: True,
     )
 
     t = np.arange(block, dtype=np.float32) / sr
     quiet = np.zeros(block, dtype=np.float32)
     speech = 0.12 * np.sin(2 * np.pi * 320.0 * t)
 
-    # First utterance: "停一停。" -> stops playback, NOT submitted to LLM
+    # First utterance: "停一下。" -> stops active task/playback, NOT submitted to LLM
     for _ in range(5):
         rec._process_frame_once(speech)
     for _ in range(8):
         rec._process_frame_once(quiet)
-    assert barge_reasons == ["voice_stop:停一停。"]
+    assert barge_reasons == ["voice_stop:停一下。"]
     assert transcripts == []
 
     # Second utterance: "停车场在哪里" -> normal user query, submitted!
@@ -260,7 +263,7 @@ def test_non_echo_partial_interrupts_before_final_asr() -> None:
 
     rec = AudioRecorder(
         _echo_guard_config(),
-        _PartialASR("打开", "打开浏览器"),
+        _PartialASR("打开浏览器", "打开浏览器"),
         on_barge_in=_interrupt,
         on_transcript=transcripts.append,
         is_speaking_fn=lambda: speaking["active"],

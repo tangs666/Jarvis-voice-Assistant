@@ -38,7 +38,7 @@ _WINDOW_ALIASES: dict[str, tuple[str, ...]] = {
     "微信": ("weixin", "wechat", "微信"),
     "wechat": ("weixin", "wechat", "微信"),
     "weixin": ("weixin", "wechat", "微信"),
-    "qq": ("qq",),
+    "qq": ("qq", "qq.exe", "腾讯qq", "qqnt"),
     "钉钉": ("dingtalk", "钉钉"),
     "dingtalk": ("dingtalk", "钉钉"),
     "飞书": ("feishu", "lark", "飞书"),
@@ -297,6 +297,56 @@ def _open_clipboard_retry(retries: int = 6, delay_s: float = 0.03) -> bool:
         if idx + 1 < retries:
             time.sleep(delay_s)
     return False
+
+
+_TRAILING_PAREN_RE = re.compile(r"\s*\([^)]*\)\s*$")
+_TRAILING_DASH_PROC_RE = re.compile(
+    r"\s+-\s+(?:[^-\s]+\.exe|qq|wechat|weixin|msedge|chrome|douyin|kuaishou|进程)\s*$",
+    re.IGNORECASE,
+)
+_PAREN_TOKEN_RE = re.compile(r"\(([^()]+)\)")
+_SPLIT_TOKEN_RE = re.compile(r"[0-9a-zA-Z\u4e00-\u9fff]+")
+
+
+def normalize_window_query(query: str) -> str:
+    """Normalize window queries like 'QQ(QQ.exe)' -> 'qq', '微信（WeChat.exe）' -> '微信'."""
+    s = (query or "").strip()
+    if not s:
+        return ""
+    s = s.replace("（", "(").replace("）", ")")
+    while True:
+        updated = _TRAILING_PAREN_RE.sub("", s).strip()
+        if updated == s:
+            break
+        s = updated
+    s = _TRAILING_DASH_PROC_RE.sub("", s).strip()
+    s = re.sub(r"\.exe$", "", s, flags=re.IGNORECASE).strip()
+    return s.lower()
+
+
+def _window_query_variants(query: str) -> tuple[str, ...]:
+    """Generate ordered, deduplicated lowercase search candidates for a window query."""
+    raw = (query or "").strip().replace("（", "(").replace("）", ")")
+    if not raw:
+        return ()
+    norm = normalize_window_query(raw)
+    out: list[str] = []
+
+    def _add(val: str) -> None:
+        v = (val or "").strip().lower()
+        if v and v not in out:
+            out.append(v)
+
+    _add(norm)
+    _add(norm.replace(" ", ""))
+    _add(norm.removesuffix(".exe"))
+    for inner in _PAREN_TOKEN_RE.findall(raw):
+        tok = re.sub(r"\.exe$", "", inner.strip(), flags=re.IGNORECASE)
+        _add(tok)
+    for seg in _SPLIT_TOKEN_RE.findall(norm):
+        if len(seg) >= 2:
+            _add(seg)
+    return tuple(out)
 
 
 def _win32_get_clipboard() -> str | None:
@@ -603,12 +653,26 @@ class DesktopController:
 
     def find_windows(self, query: str) -> list[WindowInfo]:
         """Return all matching windows ranked: exact title -> exact process (non-minimized, largest area) -> alias/substring (largest area)."""
-        q = (query or "").strip().lower()
-        if not q:
+        norm = normalize_window_query(query)
+        variants = _window_query_variants(query)
+        if not norm and not variants:
             return []
         windows = self.list_windows(limit=60)
-        want_jarvis = any(k in q for k in ("jarvis", "贾维斯", "糖果", "candy"))
-        terms = (q,) + _WINDOW_ALIASES.get(q, ())
+        want_jarvis = any(k in norm for k in ("jarvis", "贾维斯", "糖果", "candy"))
+        primary_variants = {v for v in (norm, norm.replace(" ", "")) if v}
+
+        terms: list[str] = []
+
+        def _add_term(val: str) -> None:
+            t = (val or "").strip().lower()
+            if t and t not in terms:
+                terms.append(t)
+
+        for v in variants:
+            _add_term(v)
+            for alias in _WINDOW_ALIASES.get(v, ()):
+                _add_term(alias)
+                _add_term(alias.removesuffix(".exe"))
 
         candidates = [
             w
@@ -622,17 +686,20 @@ class DesktopController:
         for w in candidates:
             tl = w.title.lower()
             pl = w.process.lower().removesuffix(".exe")
-            if tl == q:
+            if tl in primary_variants:
                 exact_title.append(w)
                 seen.add(w.hwnd)
-            elif pl == q:
+            elif pl in primary_variants:
                 exact_proc.append(w)
                 seen.add(w.hwnd)
         for term in terms:
+            t_no_exe = term.removesuffix(".exe")
             for w in candidates:
                 if w.hwnd in seen:
                     continue
-                if term in w.title.lower() or term in w.process.lower():
+                tl = w.title.lower()
+                pl_raw = w.process.lower()
+                if term in tl or term in pl_raw or (t_no_exe and t_no_exe in pl_raw):
                     partial.append(w)
                     seen.add(w.hwnd)
 
@@ -648,16 +715,23 @@ class DesktopController:
 
     def is_process_running(self, query: str) -> bool:
         """Return True if a running OS process matches query or its known aliases."""
-        q = (query or "").strip().lower().removesuffix(".exe")
-        if not q:
+        variants = _window_query_variants(query)
+        if not variants:
             return False
-        terms = (q,) + _WINDOW_ALIASES.get(q, ())
+        terms: list[str] = []
+        for v in variants:
+            v_no_exe = v.removesuffix(".exe")
+            if v_no_exe and v_no_exe not in terms:
+                terms.append(v_no_exe)
+            for alias in _WINDOW_ALIASES.get(v, ()):
+                a_no_exe = alias.removesuffix(".exe").lower()
+                if a_no_exe and a_no_exe not in terms:
+                    terms.append(a_no_exe)
+        term_set = set(terms)
         try:
             for proc in psutil.process_iter(["name"]):
                 pname = str((proc.info or {}).get("name") or "").lower().removesuffix(".exe")
-                if not pname:
-                    continue
-                if any(pname == t or t == pname for t in terms):
+                if pname and pname in term_set:
                     return True
         except Exception:
             return False

@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "default_config.yaml"
@@ -19,6 +19,40 @@ USER_CONFIG_PATH = PROJECT_ROOT / "data" / "config.yaml"
 ENV_FILE_PATH = PROJECT_ROOT / ".env"
 
 _PLACEHOLDER_SECRET_RE = re.compile(r"^YOUR_.*_HERE$", re.IGNORECASE)
+
+STRONG_INTERRUPT_KEYWORDS: tuple[str, ...] = (
+    "停",
+    "停止",
+    "暂停",
+    "停一下",
+    "先停一下",
+    "停下来",
+    "别说了",
+    "不要说了",
+    "别念了",
+    "闭嘴",
+    "我打断一下",
+    "stop",
+)
+LEGACY_NOISY_INTERRUPT_KEYWORDS = frozenset({"听一听", "停一停", "算了", "够了", "安静", "打住"})
+_STRONG_INTERRUPT_LOWER = frozenset(k.lower() for k in STRONG_INTERRUPT_KEYWORDS)
+
+
+def filter_interrupt_keywords(keywords: list[str] | tuple[str, ...] | None) -> list[str]:
+    """Filter out noisy legacy words and keep strong stop keywords."""
+    if not keywords:
+        return list(STRONG_INTERRUPT_KEYWORDS)
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in keywords:
+        kw = str(raw or "").strip()
+        low = kw.lower()
+        if not kw or low in LEGACY_NOISY_INTERRUPT_KEYWORDS or low not in _STRONG_INTERRUPT_LOWER:
+            continue
+        if low not in seen:
+            cleaned.append(kw)
+            seen.add(low)
+    return cleaned or list(STRONG_INTERRUPT_KEYWORDS)
 
 
 class LLMConfig(BaseModel):
@@ -72,7 +106,7 @@ class AudioConfig(BaseModel):
     barge_in_frames: int = Field(default=4, ge=2, le=30)
     echo_suppression_enabled: bool = True
     echo_similarity_threshold: float = Field(default=0.80, ge=0.5, le=1.0)
-    barge_in_min_chars: int = Field(default=2, ge=1, le=8)
+    barge_in_min_chars: int = Field(default=4, ge=1, le=8)
     use_silero_vad: bool = True
     silero_vad_threshold: float = Field(default=0.52, ge=0.1, le=0.95)
     voiceprint_enabled: bool = False
@@ -81,28 +115,12 @@ class AudioConfig(BaseModel):
     voiceprint_profile_path: str = "data/voiceprint.npy"
     continuous_listening: bool = False
     wake_words: list[str] = Field(default_factory=lambda: ["糖果", "candy", "贾维斯", "jarvis"])
-    interrupt_keywords: list[str] = Field(
-        default_factory=lambda: [
-            "停一停",
-            "听一听",
-            "停一下",
-            "先停一下",
-            "停下来",
-            "停止",
-            "暂停",
-            "停",
-            "别说了",
-            "不要说了",
-            "别念了",
-            "闭嘴",
-            "安静",
-            "打住",
-            "算了",
-            "够了",
-            "我打断一下",
-            "stop",
-        ]
-    )
+    interrupt_keywords: list[str] = Field(default_factory=lambda: list(STRONG_INTERRUPT_KEYWORDS))
+
+    @field_validator("interrupt_keywords", mode="after")
+    @classmethod
+    def _validate_interrupt_keywords(cls, value: list[str]) -> list[str]:
+        return filter_interrupt_keywords(value)
 
 
 class ASRConfig(BaseModel):
@@ -344,6 +362,9 @@ def load_config(
         merged = _deep_merge(merged, user_data)
 
     merged = _strip_placeholder_secrets(merged)
+    audio_cfg = merged.get("audio")
+    if isinstance(audio_cfg, dict) and "interrupt_keywords" in audio_cfg:
+        audio_cfg["interrupt_keywords"] = filter_interrupt_keywords(audio_cfg.get("interrupt_keywords"))
 
     env_values: dict[str, str] = {}
     if e_path.is_file():

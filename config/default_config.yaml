@@ -45,7 +45,7 @@ audio:
   barge_in_frames: 4
   echo_suppression_enabled: true
   echo_similarity_threshold: 0.80
-  barge_in_min_chars: 2
+  barge_in_min_chars: 4
   use_silero_vad: true
   silero_vad_threshold: 0.52
   voiceprint_enabled: false
@@ -58,22 +58,16 @@ audio:
     - 贾维斯
     - jarvis
   interrupt_keywords:
-    - 停一停
-    - 听一听
+    - 停
+    - 停止
+    - 暂停
     - 停一下
     - 先停一下
     - 停下来
-    - 停止
-    - 暂停
-    - 停
     - 别说了
     - 不要说了
     - 别念了
     - 闭嘴
-    - 安静
-    - 打住
-    - 算了
-    - 够了
     - 我打断一下
     - stop
 

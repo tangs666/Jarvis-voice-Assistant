@@ -89,7 +89,7 @@ def test_repeated_stop_command_and_noise_hallucination() -> None:
     kws = AudioConfig().interrupt_keywords
     assert is_interrupt_only_command("停停停停。", kws) is True
     assert is_interrupt_only_command("停停停啊！", kws) is True
-    assert is_interrupt_only_command("听一听", kws) is True
+    assert is_interrupt_only_command("听一听", kws) is False
     assert is_interrupt_only_command("别说了", kws) is True
     assert is_interrupt_only_command("停车场在哪里", kws) is False
 

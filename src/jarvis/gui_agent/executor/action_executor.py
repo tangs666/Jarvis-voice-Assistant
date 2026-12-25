@@ -46,6 +46,12 @@ from jarvis.os_control.desktop import (
 from jarvis.os_control.sky_context import ocr_pil_image
 
 
+_BROWSER_PROCESS_NAMES = frozenset(
+    {"msedge.exe", "chrome.exe", "firefox.exe", "msedge", "chrome", "firefox", "brave.exe", "opera.exe"}
+)
+_NATIVE_FLOW_METHODS = frozenset({"native_video_search", "native_video_client", "focus_existing"})
+
+
 @dataclass
 class ExecutionContext:
     token: CancellationToken | None = None
@@ -87,6 +93,7 @@ class ActionExecutor:
         self.mouse_monitor = mouse_monitor
         self.input_ledger = InputLedger()
         self._last_active_win: Any = None
+        self._last_success_method_used: str = ""
         self._last_occlusion: tuple[bool, int, str, str] = (False, 0, "", "")
         self.known_conflict_overlays: set[str] = {
             p.strip().lower()
@@ -217,6 +224,8 @@ class ActionExecutor:
         self._last_active_win = active_win
         t0 = time.perf_counter()
         res = await self._dispatch(action, context)
+        if res.ok:
+            self._last_success_method_used = str(res.method_used or "")
         if not res.latency_ms:
             res.latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         return res
@@ -254,9 +263,31 @@ class ActionExecutor:
             return await self.browser.tab_action(action.operation or "new", target=action.target, mode=ctx.browser_mode, token=ctx.token)
 
         if act == ActionType.BROWSER_READ_TOP:
+            if self._last_success_method_used in _NATIVE_FLOW_METHODS:
+                fg = None
+                try:
+                    fg = self.sensor.get_active_window_meta()
+                except Exception:
+                    fg = self._last_active_win
+                if fg is None:
+                    fg = self._last_active_win
+                fg_proc = str(getattr(fg, "process", "") or "").strip().lower()
+                if fg_proc not in _BROWSER_PROCESS_NAMES:
+                    return StepExecutionResult(
+                        ok=True,
+                        action=act.value,
+                        method_used="skipped_native_flow",
+                        summary="",
+                    )
             count = int(action.amount or 3)
             query = str(action.value or action.text or "")
-            return await self.browser.read_top_results(query=query, count=count, mode=ctx.browser_mode, token=ctx.token)
+            return await self.browser.read_top_results(
+                query=query,
+                count=count,
+                mode=ctx.browser_mode,
+                allow_cold_launch=False,
+                token=ctx.token,
+            )
 
         if act == ActionType.CHAT_DRAFT:
             return await self.chat.draft_message(action.app, action.contact, action.text, token=ctx.token)

@@ -219,6 +219,8 @@ class MouseTakeoverMonitor:
         self._triggered = False
         self._suppress_until = 0.0
         self._last_pos: tuple[int, int] | None = None
+        self._last_poll_ts: float = 0.0
+        self._fast_move_streak: int = 0
         self._thread: threading.Thread | None = None
 
     @property
@@ -235,9 +237,11 @@ class MouseTakeoverMonitor:
         """Suppress takeover detection briefly while automation moves the cursor."""
         with self._lock:
             self._suppress_until = max(self._suppress_until, time.monotonic() + max(0.05, duration_s))
+            self._fast_move_streak = 0
             pos = self._cursor_pos_fn()
             if pos is not None:
                 self._last_pos = pos
+            self._last_poll_ts = time.monotonic()
 
     def start(self) -> None:
         with self._lock:
@@ -245,7 +249,9 @@ class MouseTakeoverMonitor:
                 return
             self._running = True
             self._triggered = False
+            self._fast_move_streak = 0
             self._last_pos = self._cursor_pos_fn()
+            self._last_poll_ts = time.monotonic()
             self._suppress_until = time.monotonic() + 0.25
         self._thread = threading.Thread(target=self._loop, daemon=True, name="JarvisMouseTakeover")
         self._thread.start()
@@ -268,15 +274,27 @@ class MouseTakeoverMonitor:
                 return True
             if now < self._suppress_until or self._last_pos is None:
                 self._last_pos = pos
+                self._last_poll_ts = now
+                self._fast_move_streak = 0
                 return False
             dx = pos[0] - self._last_pos[0]
             dy = pos[1] - self._last_pos[1]
             dist = math.hypot(dx, dy)
+            dt = now - self._last_poll_ts if self._last_poll_ts > 0 else self.poll_interval_s
+            self._last_pos = pos
+            self._last_poll_ts = now
             if dist >= self.threshold_px:
-                self._triggered = True
-                self._running = False
-                cb = self._on_takeover
+                self._fast_move_streak += 1
+                is_fast_flick = dist >= self.threshold_px * 1.5
+                is_sustained_fast = self._fast_move_streak >= 2
+                if is_fast_flick or (is_sustained_fast and dt <= max(0.25, self.poll_interval_s * 5.0)):
+                    self._triggered = True
+                    self._running = False
+                    cb = self._on_takeover
+                else:
+                    return False
             else:
+                self._fast_move_streak = 0
                 return False
         if cb is not None:
             try:

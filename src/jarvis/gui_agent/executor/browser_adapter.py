@@ -180,11 +180,14 @@ class BrowserAdapter:
         self,
         *,
         initial_url: str = "",
+        allow_cold_launch: bool = True,
         token: CancellationToken | None = None,
     ) -> tuple[bool, str]:
         self._last_cold_launched_url = ""
         win = self._find_daily_browser()
         if win is None:
+            if not allow_cold_launch:
+                return False, "未检测到已打开的浏览器窗口，已禁止冷启动"
             ok_l, msg_l = self._launch_daily_browser_process(initial_url)
             if not ok_l:
                 return False, msg_l
@@ -246,7 +249,11 @@ class BrowserAdapter:
             )
 
         # Daily mode (DEFAULT): reuse existing browser, Ctrl+L -> clipboard paste URL -> Enter -> wait for condition
-        ok_f, msg_f = await self.ensure_daily_browser_focused(initial_url=url, token=token)
+        ok_f, msg_f = await self.ensure_daily_browser_focused(
+            initial_url=url,
+            allow_cold_launch=True,
+            token=token,
+        )
         if not ok_f:
             return StepExecutionResult(
                 ok=False,
@@ -464,6 +471,7 @@ class BrowserAdapter:
         query: str = "",
         count: int = 3,
         mode: str = "",
+        allow_cold_launch: bool = False,
         token: CancellationToken | None = None,
     ) -> StepExecutionResult:
         t0 = time.perf_counter()
@@ -481,7 +489,10 @@ class BrowserAdapter:
             )
 
         # Daily mode priority: Ctrl+A -> Ctrl+C -> parse clipboard text (restore prior clipboard!)
-        ok_f, msg_f = await self.ensure_daily_browser_focused(token=token)
+        ok_f, msg_f = await self.ensure_daily_browser_focused(
+            allow_cold_launch=allow_cold_launch,
+            token=token,
+        )
         if not ok_f:
             return StepExecutionResult(ok=False, action="browser_read_top", method_used="daily_clipboard", error=msg_f)
 

@@ -146,7 +146,7 @@ class JarvisHUDWindow(QMainWindow):
         self._ptt_active = False
         self._space_hold_timer = QTimer(self)
         self._space_hold_timer.setSingleShot(True)
-        self._space_hold_timer.setInterval(180)
+        self._space_hold_timer.setInterval(500)
         self._space_hold_timer.timeout.connect(self._begin_space_ptt)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setWindowTitle(f"糖果 (Candy) · 贾维斯式 {__codename__} (v{__version__}) // STARK TACTICAL HUD")
@@ -700,6 +700,9 @@ class JarvisHUDWindow(QMainWindow):
     def _begin_space_ptt(self) -> None:
         if not self._space_down or self._ptt_active:
             return
+        if not self.isActiveWindow() or self.input_box.hasFocus():
+            self._space_down = False
+            return
         res = self.orchestrator.start_ptt()
         if res.get("ok"):
             self._ptt_active = True
@@ -707,6 +710,9 @@ class JarvisHUDWindow(QMainWindow):
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
         if event and event.key() == Qt.Key.Key_Space and not self.input_box.hasFocus():
+            if not self.isActiveWindow():
+                super().keyPressEvent(event)
+                return
             if not event.isAutoRepeat() and not self._space_down:
                 self._space_down = True
                 self._ptt_active = False
@@ -724,9 +730,6 @@ class JarvisHUDWindow(QMainWindow):
                     self._ptt_active = False
                     self.orchestrator.stop_ptt(submit=True)
                     self.voice_status_pill.setText("⚡ 正在识别并发送...")
-                else:
-                    self._interrupt()
-                    self.voice_status_pill.setText("⏹ 空格瞬时打断")
             event.accept()
             return
         super().keyReleaseEvent(event)
