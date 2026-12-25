@@ -264,6 +264,7 @@ class JarvisOrchestrator:
             launcher=self.launcher,
             browser_cdp=self.browser_cdp,
             speak_fn=self._speak_async_fire_and_forget,
+            is_playing_fn=lambda: self.player.is_playing,
         )
 
         self._pending_images_b64: list[str] = []
@@ -335,6 +336,7 @@ class JarvisOrchestrator:
 
     def _on_playback_idle(self) -> None:
         self.recorder.notify_playback_ended()
+        self.gui_agent.notify_reply_playback_ended()
         if self.latency.has_marks():
             self.latency.mark("playback_end")
             self._emit_latency_log()

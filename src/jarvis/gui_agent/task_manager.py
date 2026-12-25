@@ -88,6 +88,7 @@ class GUITaskManager:
         launcher: AppLauncher | None = None,
         browser_cdp: EdgeCDPController | None = None,
         speak_fn: Callable[[str], Any] | None = None,
+        is_playing_fn: Callable[[], bool] | None = None,
         sensor: ScreenSensor | None = None,
         executor: ActionExecutor | None = None,
         planner: ActionPlanner | None = None,
@@ -98,6 +99,7 @@ class GUITaskManager:
         self.events = events
         self.state_machine = state_machine
         self._speak_fn = speak_fn
+        self._is_playing_fn = is_playing_fn
 
         g = config.gui_agent
         self.desktop = desktop or DesktopController()
@@ -176,6 +178,9 @@ class GUITaskManager:
         self._pending_confirm_action: GUIAction | None = None
         self._pending_confirm_app: str = ""
         self._pending_overlay_hide: tuple[int, str] | None = None
+        self._pending_confirm_remaining_steps: list[GUIAction] = []
+        self._pending_confirm_record: TaskRecord | None = None
+        self._pending_confirm_browser_mode: str = "daily"
         self._approved_apps: set[str] = set()
         self._last_task_summary: str = ""
         self._running_flag = False
@@ -184,6 +189,9 @@ class GUITaskManager:
         self._speech_hold_started_at = 0.0
         self._hold_notified = False
         self._speech_hold_remind_s = 6.0
+        self._progress_reply_holding = False
+        self._progress_reply_saw_playing = False
+        self._progress_reply_start_deadline = 0.0
         self.input_ledger = getattr(self.executor, "input_ledger", None)
 
     def update_config(self, config: AppConfig, llm: LLMProvider | None = None) -> None:
@@ -230,6 +238,9 @@ class GUITaskManager:
         self._pending_confirm_action = None
         self._pending_confirm_app = ""
         self._pending_overlay_hide = None
+        self._pending_confirm_remaining_steps = []
+        self._pending_confirm_record = None
+        self._pending_confirm_browser_mode = "daily"
 
     @property
     def is_task_active(self) -> bool:
@@ -278,12 +289,40 @@ class GUITaskManager:
             self._speech_hold_until = 0.0
             self._speech_hold_started_at = 0.0
             self._hold_notified = False
+            self._progress_reply_holding = False
+            self._progress_reply_saw_playing = False
+            self._progress_reply_start_deadline = 0.0
+
+    def notify_reply_playback_ended(self) -> None:
+        """Release the progress-reply hold once TTS playback finishes."""
+        with self._state_lock:
+            if not self._progress_reply_holding:
+                return
+            self._progress_reply_holding = False
+            self._progress_reply_saw_playing = False
+            self._progress_reply_start_deadline = 0.0
+            self._speech_active = False
+            self._speech_hold_until = time.monotonic() + 0.35
 
     async def _wait_for_speech_hold(self) -> None:
         while self._running_flag:
             should_notify = False
             with self._state_lock:
-                if self._speech_active:
+                if self._progress_reply_holding:
+                    playing = bool(self._is_playing_fn and self._is_playing_fn())
+                    if playing:
+                        self._progress_reply_saw_playing = True
+                        delay = 0.05
+                    elif self._progress_reply_saw_playing or time.monotonic() >= self._progress_reply_start_deadline:
+                        self._progress_reply_holding = False
+                        self._progress_reply_saw_playing = False
+                        self._progress_reply_start_deadline = 0.0
+                        self._speech_active = False
+                        self._speech_hold_until = time.monotonic() + 0.35
+                        delay = 0.35
+                    else:
+                        delay = 0.05
+                elif self._speech_active:
                     delay = 0.05
                     if (
                         not self._hold_notified
@@ -316,10 +355,16 @@ class GUITaskManager:
             recent = self.logger.load_task_steps(task.task_id)[-3:]
         except Exception:
             recent = []
-        if recent:
-            last_summary = str(recent[-1].get("result_summary") or "").strip()
-            if last_summary:
-                parts.append(f"刚完成：{last_summary[:24]}")
+        recent_items: list[str] = []
+        for st in recent:
+            summary = str(st.get("result_summary") or "").strip()
+            if not summary:
+                continue
+            step_no = int(st.get("step_index", 0) or 0) + 1
+            recent_items.append(f"第{step_no}步{summary[:16]}")
+        if recent_items:
+            prefix = "刚完成：" if len(recent_items) == 1 else "最近完成："
+            parts.append(prefix + "、".join(recent_items))
         return "；".join(parts)
 
     def pause(self, reason: str = "已暂停") -> dict[str, Any]:
@@ -381,15 +426,26 @@ class GUITaskManager:
                 self.pause("已暂停")
                 return "已暂停，请说后续指示。"
             if readonly_progress:
-                with self._state_lock:
-                    self._speech_active = False
-                    self._speech_hold_until = max(self._speech_hold_until, time.monotonic() + 0.35)
                 reply = self._build_progress_reply()
+                with self._state_lock:
+                    if self._is_playing_fn is not None:
+                        self._progress_reply_holding = True
+                        self._progress_reply_saw_playing = False
+                        self._progress_reply_start_deadline = time.monotonic() + 0.45
+                        self._speech_active = True
+                        self._speech_hold_until = float("inf")
+                        self._speech_hold_started_at = 0.0
+                    else:
+                        self._speech_active = False
+                        self._speech_hold_until = max(self._speech_hold_until, time.monotonic() + 0.35)
                 if self._speak_fn is not None:
                     try:
                         self._speak_fn(reply)
                     except Exception:
                         pass
+                    with self._state_lock:
+                        if self._progress_reply_holding and self._is_playing_fn and self._is_playing_fn():
+                            self._progress_reply_saw_playing = True
                 return reply
             kind = classify_mid_task_input(cleaned)
             if kind == "interrupt_modify":
@@ -450,11 +506,17 @@ class GUITaskManager:
             if _CLEAR_RE.match(cleaned):
                 r = await self.executor.execute(GUIAction(action=ActionType.CHAT_CLEAR, text=""))
                 self._pending_confirm_action = None
+                self._pending_confirm_remaining_steps = []
+                self._pending_confirm_record = None
+                self._pending_confirm_browser_mode = "daily"
                 self.narrator.announce_done(r.summary or "输入框已清空")
                 return r.summary or "输入框已清空"
             if _CONFIRM_NO_RE.match(cleaned):
                 self._pending_confirm_action = None
                 self._pending_overlay_hide = None
+                self._pending_confirm_remaining_steps = []
+                self._pending_confirm_record = None
+                self._pending_confirm_browser_mode = "daily"
                 self.chat.active_draft = None
                 self.narrator.announce_done("已取消操作")
                 return "已取消操作。"
@@ -496,9 +558,15 @@ class GUITaskManager:
         self.emergency_stop.reset()
         hide_req = self._pending_overlay_hide
         self._pending_overlay_hide = None
+        cont_steps = list(self._pending_confirm_remaining_steps)
+        cont_record = self._pending_confirm_record
+        cont_browser_mode = self._pending_confirm_browser_mode or self.config.gui_agent.browser_mode
+        self._pending_confirm_remaining_steps = []
+        self._pending_confirm_record = None
+        self._pending_confirm_browser_mode = "daily"
         ctx = ExecutionContext(
             token=token,
-            browser_mode=self.config.gui_agent.browser_mode,
+            browser_mode=cont_browser_mode,
             approved_high_risk=True,
             confirm_before_send=self.config.gui_agent.confirm_before_send,
             approved_apps=set(self._approved_apps),
@@ -514,6 +582,20 @@ class GUITaskManager:
             if hide_req is not None:
                 self.overlay_hide_guard.restore_all()
         if res.ok:
+            if cont_record is not None:
+                self.logger.log_step(cont_record.task_id, cont_record.completed_steps, action, res, attempt=1)
+                cont_record.completed_steps += 1
+            if cont_steps and cont_record is not None:
+                cont_plan = ActionPlan(
+                    goal=cont_record.goal,
+                    steps=cont_steps,
+                    source="replan",
+                    browser_mode=cont_browser_mode,  # type: ignore[arg-type]
+                )
+                return await self._continue_confirmed_plan(cont_record, cont_plan, external_token=token)
+            if cont_record is not None:
+                cont_record.status = TaskStatus.COMPLETED
+                cont_record.summary = res.summary or "已执行完成"
             msg = res.summary or "已执行完成"
             self.narrator.announce_done(msg)
             return msg
@@ -521,9 +603,34 @@ class GUITaskManager:
         self.narrator.announce_error(msg)
         return msg
 
+    async def _continue_confirmed_plan(
+        self,
+        record: TaskRecord,
+        plan: ActionPlan,
+        *,
+        external_token: CancellationToken | None = None,
+    ) -> str:
+        self.emergency_stop.reset()
+        self._clear_speech_hold()
+        self._running_flag = True
+        self._pending_correction = None
+        record.status = TaskStatus.RUNNING
+        self._active_task = record
+        self._active_token = external_token.child() if external_token is not None else CancellationToken()
+        self.narrator.announce_progress("继续剩余步骤")
+        return await self._execute_plan_loop(
+            record,
+            plan,
+            external_token=external_token,
+            initial_step_idx=record.completed_steps,
+        )
+
     async def _run_steps_plan(self, plan: ActionPlan, *, external_token: CancellationToken | None = None) -> str:
         self.emergency_stop.reset()
         self._clear_speech_hold()
+        self._pending_confirm_remaining_steps = []
+        self._pending_confirm_record = None
+        self._pending_confirm_browser_mode = "daily"
         self._running_flag = True
         self._pending_correction = None
         record = TaskRecord(goal=plan.goal, status=TaskStatus.RUNNING, plan=plan, total_steps=len(plan.steps))
@@ -536,6 +643,9 @@ class GUITaskManager:
     async def run_goal(self, goal: str, *, external_token: CancellationToken | None = None) -> str:
         self.emergency_stop.reset()
         self._clear_speech_hold()
+        self._pending_confirm_remaining_steps = []
+        self._pending_confirm_record = None
+        self._pending_confirm_browser_mode = "daily"
         self._running_flag = True
         self._pending_correction = None
         record = TaskRecord(goal=goal, status=TaskStatus.RUNNING)
@@ -577,7 +687,14 @@ class GUITaskManager:
         record.total_steps = len(plan.steps)
         return await self._execute_plan_loop(record, plan, external_token=external_token)
 
-    async def _execute_plan_loop(self, record: TaskRecord, plan: ActionPlan, *, external_token: CancellationToken | None = None) -> str:
+    async def _execute_plan_loop(
+        self,
+        record: TaskRecord,
+        plan: ActionPlan,
+        *,
+        external_token: CancellationToken | None = None,
+        initial_step_idx: int = 0,
+    ) -> str:
         goal = record.goal
         watchdog = SlowProgressWatchdog(self.narrator, timeout_seconds=self.config.gui_agent.slow_progress_seconds)
         if self.config.gui_agent.mouse_takeover_enabled:
@@ -610,7 +727,7 @@ class GUITaskManager:
                 occupied_rects=occ_rects,
             )
             self._remaining_steps = list(plan.steps)
-            step_idx = 0
+            step_idx = max(0, int(initial_step_idx))
             last_output = ""
 
             while self._remaining_steps:
@@ -805,7 +922,11 @@ class GUITaskManager:
                 if final_res.needs_confirm:
                     record.status = TaskStatus.AWAITING_CONFIRM
                     if action.action != ActionType.CHAT_DRAFT:
+                        record.completed_steps = max(0, step_idx - 1)
                         self._pending_confirm_action = action
+                        self._pending_confirm_remaining_steps = list(self._remaining_steps)
+                        self._pending_confirm_record = record
+                        self._pending_confirm_browser_mode = plan.browser_mode
                         if final_res.error.startswith("白名单拦截："):
                             self._pending_confirm_app = final_res.error.split("：", 1)[1].strip()
                         if final_res.method_used == "overlay_occlusion_confirm":

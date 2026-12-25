@@ -6,6 +6,7 @@ import asyncio
 import ctypes
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass, field
@@ -42,6 +43,7 @@ from jarvis.os_control.desktop import (
     _win32_snapshot_clipboard_formats,
     is_window_elevated_above_current,
 )
+from jarvis.os_control.sky_context import ocr_pil_image
 
 
 @dataclass
@@ -356,6 +358,83 @@ class ActionExecutor:
         hwnd = int(getattr(active_win, "hwnd", 0) or 0)
         return f"{proc}:{hwnd}"
 
+    def _uia_control_matches_window(self, ctrl: Any, active_win: Any) -> bool:
+        """Verify that a UIA focused control belongs to the target active window/process."""
+        if ctrl is None or active_win is None:
+            return False
+        target_hwnd = int(getattr(active_win, "hwnd", 0) or 0)
+        target_pid = int(getattr(active_win, "pid", 0) or 0)
+        ctrl_pid = int(getattr(ctrl, "ProcessId", 0) or 0)
+        ctrl_hwnd = int(getattr(ctrl, "NativeWindowHandle", 0) or 0)
+
+        if ctrl_hwnd == 0:
+            cur = ctrl
+            for _ in range(16):
+                try:
+                    parent = cur.GetParentControl()
+                except Exception:
+                    parent = None
+                if parent is None:
+                    break
+                cur = parent
+                ph = int(getattr(cur, "NativeWindowHandle", 0) or 0)
+                if ph:
+                    ctrl_hwnd = ph
+                    break
+
+        root_hwnd = ctrl_hwnd
+        if sys.platform == "win32":
+            user32 = ctypes.windll.user32
+            if target_pid == 0 and target_hwnd > 0:
+                try:
+                    pid_buf = wintypes.DWORD(0)
+                    user32.GetWindowThreadProcessId(target_hwnd, ctypes.byref(pid_buf))
+                    target_pid = int(pid_buf.value or 0)
+                except Exception:
+                    pass
+            if ctrl_hwnd > 0:
+                try:
+                    user32.GetAncestor.restype = wintypes.HWND
+                    anc = user32.GetAncestor(ctrl_hwnd, 2)  # GA_ROOT = 2
+                    if anc:
+                        root_hwnd = int(anc)
+                except Exception:
+                    pass
+
+        if target_hwnd > 0 and root_hwnd > 0:
+            if root_hwnd != target_hwnd:
+                return False
+            if target_pid > 0 and ctrl_pid > 0 and ctrl_pid != target_pid:
+                return False
+            return True
+        if target_pid > 0 and ctrl_pid > 0:
+            return ctrl_pid == target_pid
+        return False
+
+    def _get_focused_control_rect(self, active_win: Any) -> tuple[int, int, int, int] | None:
+        if not self._is_real_win32_window(active_win):
+            return None
+        try:
+            import uiautomation as auto
+
+            ctrl = auto.GetFocusedControl()
+            if ctrl is None or bool(getattr(ctrl, "IsPassword", False)):
+                return None
+            if not self._uia_control_matches_window(ctrl, active_win):
+                return None
+            br = getattr(ctrl, "BoundingRectangle", None)
+            if br is None:
+                return None
+            left = int(getattr(br, "left", 0))
+            top = int(getattr(br, "top", 0))
+            right = int(getattr(br, "right", 0))
+            bottom = int(getattr(br, "bottom", 0))
+            if (right - left) <= 4 or (bottom - top) <= 4:
+                return None
+            return (left, top, right, bottom)
+        except Exception:
+            return None
+
     def _read_uia_input_value(self, active_win: Any) -> str | None:
         if not self._is_real_win32_window(active_win):
             return None
@@ -364,6 +443,8 @@ class ActionExecutor:
 
             ctrl = auto.GetFocusedControl()
             if ctrl is None or bool(getattr(ctrl, "IsPassword", False)):
+                return None
+            if not self._uia_control_matches_window(ctrl, active_win):
                 return None
             vp = ctrl.GetValuePattern()
             if vp is None:
@@ -378,7 +459,10 @@ class ActionExecutor:
             return None
         prev = _win32_get_clipboard()
         prev_formats = _win32_snapshot_clipboard_formats() if prev is None else []
+        sentinel = f"__JARVIS_CLIP_PROBE_{uuid.uuid4().hex}__"
         try:
+            if not _win32_set_clipboard(sentinel):
+                return None
             ok_a, _ = self.desktop.send_hotkey("ctrl+a")
             if not ok_a:
                 return None
@@ -387,7 +471,9 @@ class ActionExecutor:
                 return None
             await cancellable_sleep(0.08, token=ctx.token)
             val = _win32_get_clipboard()
-            return "" if val is None else str(val)
+            if val is None or val == sentinel or (prev is not None and val == prev):
+                return None
+            return str(val)
         except Exception:
             return None
         finally:
@@ -399,11 +485,52 @@ class ActionExecutor:
     def _read_ocr_input_value(self, active_win: Any) -> str | None:
         if not self._is_real_win32_window(active_win):
             return None
+        rect = self._get_focused_control_rect(active_win)
+        if rect is None:
+            # Never compare whole-screen OCR against an input box; degrade to uncertain instead.
+            return None
+        left, top, right, bottom = rect
+        try:
+            cropped = self.sensor.capture_screen_pil(region=rect)
+            if cropped is not None:
+                lines = ocr_pil_image(cropped)
+                if lines:
+                    joined = "".join(
+                        str(it.get("text", "") if isinstance(it, dict) else getattr(it, "text", ""))
+                        for it in lines
+                    ).strip()
+                    if joined:
+                        return joined[:20]
+        except Exception:
+            pass
+
         try:
             obs = self.sensor.observe(capture_screenshot=True, save_screenshot=False, include_controls=False, include_ocr=True)
             if obs is None or obs.sensitive_blocked or not obs.ocr_lines:
                 return None
-            joined = "".join(str(it.get("text", "")) for it in obs.ocr_lines[:6]).strip()
+            obs_rect = getattr(getattr(obs, "active_window", None), "rect", None)
+            off_x = int(obs_rect[0]) if isinstance(obs_rect, (tuple, list)) and len(obs_rect) == 4 and obs_rect[2] > obs_rect[0] + 40 else 0
+            off_y = int(obs_rect[1]) if isinstance(obs_rect, (tuple, list)) and len(obs_rect) == 4 and obs_rect[2] > obs_rect[0] + 40 else 0
+            tol = 4
+            matched: list[str] = []
+            for it in obs.ocr_lines:
+                if not isinstance(it, dict):
+                    continue
+                txt = str(it.get("text", "") or "").strip()
+                if not txt:
+                    continue
+                bbox = it.get("bbox")
+                if isinstance(bbox, (tuple, list)) and len(bbox) == 4:
+                    bx1, by1, bx2, by2 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+                    cx, cy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
+                elif all(k in it for k in ("x", "y", "w", "h")):
+                    cx = off_x + float(it["x"]) + float(it["w"]) / 2.0
+                    cy = off_y + float(it["y"]) + float(it["h"]) / 2.0
+                else:
+                    continue
+                if (left - tol) <= cx <= (right + tol) and (top - tol) <= cy <= (bottom + tol):
+                    matched.append(txt)
+            joined = "".join(matched).strip()
             return joined[:20] if joined else None
         except Exception:
             return None
