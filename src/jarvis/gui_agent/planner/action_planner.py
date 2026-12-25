@@ -61,6 +61,14 @@ _CHAT_CURRENT_WINDOW_RE = re.compile(
     rf"[「\"“']?(.+?)[」\"”']?[。！!？?]*$",
     re.IGNORECASE,
 )
+_CHAT_SELECT_SEND_RE = re.compile(
+    rf"^(?:请你?|麻烦你?)?(?:帮我|给我)?(?:选中|找到|找一下|打开)\s*"
+    rf"(?:({_CHAT_APPS_PAT})\s*(?:里|中|上)?(?:的)?)?\s*"
+    rf"[「\"“']?([^，,。！!]{{1,18}}?)[」\"”']?[，,、\s]*(?:并|然后|再)?\s*"
+    rf"(?:输入|填入|写上?|发送|发一条(?:消息)?|发消息|发)\s*(?:文字|消息|内容)?(?:[，,：:]\s*)?"
+    rf"[「\"“']?(.+?)[」\"”']?[。！!？?]*$",
+    re.IGNORECASE,
+)
 _CHAT_DRAFT_RE = re.compile(
     rf"^(?:请你?|麻烦你?)?(?:帮我|给我)?(?:打开|切到|在)?\s*({_CHAT_APPS_PAT})\s*(?:里|中|上)?[，,、\s]*"
     rf"(?:选中|找到|找一下|找|搜索|打开|给)?\s*(.+?)\s*[，,、\s]*"
@@ -157,6 +165,7 @@ def is_gui_agent_intent(text: str) -> bool:
         or _VIDEO_SWIPE_RE.search(t)
         or _VIDEO_PAUSE_RE.match(t)
         or _CHAT_CURRENT_WINDOW_RE.match(t)
+        or _CHAT_SELECT_SEND_RE.match(t)
         or _CHAT_DRAFT_RE.match(t)
         or _CHAT_GIVE_DRAFT_RE.match(t)
         or _CLOSE_WIN_RE.match(t)
@@ -260,6 +269,21 @@ class ActionPlanner:
             contact = m_chat.group(2).strip(" 「」\"“”'，,的聊天框对话框里中")
             msg = _strip_no_send(re.sub(r"[，,、\s]*(?:并|然后|再)?(?:发送|发出去|发过去)$", "", m_chat.group(3)).strip())
             if msg:
+                return ActionPlan(
+                    goal=raw,
+                    steps=[GUIAction(action=ActionType.CHAT_DRAFT, app=app, contact=contact, text=msg)],
+                    source="deterministic",
+                    browser_mode=browser_mode,  # type: ignore[arg-type]
+                )
+
+        # Contact selection without explicit app name (e.g. "选中我的手机发送你真帅")
+        m_sel = _CHAT_SELECT_SEND_RE.match(raw)
+        if m_sel:
+            app_raw = (m_sel.group(1) or "").strip()
+            app = _norm_chat_app(app_raw) if app_raw else ""
+            contact = m_sel.group(2).strip(" 「」\"“”'，,的聊天框对话框里中")
+            msg = _strip_no_send(re.sub(r"[，,、\s]*(?:并|然后|再)?(?:发送|发出去|发过去)$", "", m_sel.group(3)).strip())
+            if contact and msg:
                 return ActionPlan(
                     goal=raw,
                     steps=[GUIAction(action=ActionType.CHAT_DRAFT, app=app, contact=contact, text=msg)],

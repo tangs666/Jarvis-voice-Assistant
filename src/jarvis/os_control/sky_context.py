@@ -21,8 +21,9 @@ _OCR_SCRIPT_PATH = Path(__file__).resolve().parent / "_winrt_ocr.ps1"
 _CJK_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
 _CJK_PUNCT_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[，。！？：；（）、（）])|(?<=[，。！？：；（）、（）])\s+(?=[\u4e00-\u9fff])")
 _SEND_BTN_RE = re.compile(r"发送(?:\s*\(\s*S\s*\))?|Send", re.IGNORECASE)
+_SEARCH_BOX_RE = re.compile(r"(搜索|search)", re.IGNORECASE)
 _CHROME_NOISE_RE = re.compile(
-    r"^(qq|微信|wechat|weixin|搜索|消息|联系人|动态|频道|发现|设置|最小化|最大化|关闭|[\d:\-\/\.\s]+)$",
+    r"^(qq|微信|wechat|weixin|搜索|消息|联系人|动态|频道|发现|设置|最小化|最大化|关闭|导入手机相册|[\d:\-\/\.\s]+)$",
     re.IGNORECASE,
 )
 _OWN_WINDOW_TAGS = ("j.a.r.v.i.s.", "mark xcix", "糖果 (candy)")
@@ -330,6 +331,129 @@ def capture_window_image(hwnd: int) -> tuple[Image.Image | None, tuple[int, int,
     return None, rect, (sx, sy)
 
 
+def _detect_send_button_pill(
+    win_img: Image.Image,
+    rect: tuple[int, int, int, int],
+    scale: tuple[float, float] = (1.0, 1.0),
+) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """Detect QQNT blue or WeChat green rounded '发送' button pill in the bottom-right corner.
+
+    Excludes the outer 14px window resize border so blue/colored window frames never trigger false hits.
+    Returns (send_button_xy, input_box_xy) in screen logical coordinates, or None.
+    """
+    import numpy as np
+
+    left, top, right, bottom = rect
+    w = max(1, right - left)
+    h = max(1, bottom - top)
+    pw, ph = win_img.size
+    sx, sy = scale
+    if pw < 260 or ph < 240:
+        return None
+
+    border_px = max(12, int(round(14 * sx)))
+    x0_px = int(round(pw * 0.65))
+    y0_px = int(round(ph * 0.80))
+    x1_px = max(x0_px + 20, pw - border_px)
+    y1_px = max(y0_px + 20, ph - border_px)
+    if x1_px <= x0_px + 40 or y1_px <= y0_px + 24:
+        return None
+
+    crop = win_img.crop((x0_px, y0_px, x1_px, y1_px)).convert("RGB")
+    arr = np.asarray(crop, dtype=np.int16)
+
+    # QQNT vivid blue pill (#0099FF / dimmed #66BFFF) OR WeChat green pill (#07C160)
+    blue_mask = (arr[:, :, 2] > 180) & ((arr[:, :, 2] - arr[:, :, 0]) > 85) & (arr[:, :, 1] > 100)
+    green_mask = (arr[:, :, 1] > 140) & ((arr[:, :, 1] - arr[:, :, 0]) > 50) & ((arr[:, :, 1] - arr[:, :, 2]) > 35)
+
+    for mask in (blue_mask, green_mask):
+        ys, xs = np.where(mask)
+        if xs.size < 800:
+            continue
+        # Keep only the dense lower-right rectangular pill (ignore stray 1-2px lines/avatars)
+        col_counts = mask.sum(axis=0)
+        row_counts = mask.sum(axis=1)
+        valid_cols = np.where(col_counts >= max(10, int(12 * sy)))[0]
+        valid_rows = np.where(row_counts >= max(24, int(28 * sx)))[0]
+        if valid_cols.size < 20 or valid_rows.size < 12:
+            continue
+        px0, px1 = int(valid_cols.min()), int(valid_cols.max())
+        py0, py1 = int(valid_rows.min()), int(valid_rows.max())
+        bw = px1 - px0 + 1
+        bh = py1 - py0 + 1
+        min_bw, max_bw = int(round(55 * sx)), int(round(280 * sx))
+        min_bh, max_bh = int(round(22 * sy)), int(round(88 * sy))
+        if not (min_bw <= bw <= max_bw and min_bh <= bh <= max_bh):
+            continue
+        density = float(mask[py0 : py1 + 1, px0 : px1 + 1].mean())
+        if density < 0.55:
+            continue
+        btn_cx = left + int(round((x0_px + (px0 + px1) / 2.0) / sx))
+        btn_cy = top + int(round((y0_px + (py0 + py1) / 2.0) / sy))
+        offset_x = max(120, int(w * 0.22))
+        offset_y = max(70, int(h * 0.08))
+        ix = int(max(left + w * 0.40, btn_cx - offset_x))
+        iy = int(max(top + 120, btn_cy - offset_y))
+        input_xy = (min(right - 30, ix), min(bottom - 35, iy))
+        return (btn_cx, btn_cy), input_xy
+    return None
+
+
+def find_chat_search_box_ocr(hwnd: int) -> tuple[int, int] | None:
+    """Locate the top-left '搜索' input box in QQNT/WeChat via WinRT OCR."""
+    win_img, rect, (sx, sy) = capture_window_image(hwnd)
+    if win_img is None or rect == (0, 0, 0, 0):
+        return None
+    left, top, _right, _bottom = rect
+    pw, ph = win_img.size
+    tx1_px = max(80, int(round(pw * 0.40)))
+    ty1_px = max(60, int(round(min(ph * 0.16, 220 * sy))))
+    crop = win_img.crop((0, 0, tx1_px, ty1_px))
+    lines = ocr_pil_image(crop, upscale=1.8, timeout=8.0)
+    if not lines:
+        lines = ocr_pil_image(ImageOps.invert(crop.convert("RGB")), upscale=1.8, timeout=8.0)
+    hits = [ln for ln in lines if _SEARCH_BOX_RE.search(ln.text)]
+    if not hits:
+        return None
+    hits.sort(key=lambda ln: (ln.y, ln.x))
+    best = hits[0]
+    cx = left + int(round((best.x + best.w / 2.0) / sx))
+    cy = top + int(round((best.y + best.h / 2.0) / sy))
+    return (cx, cy)
+
+
+def find_sidebar_contact_ocr(
+    hwnd: int,
+    *,
+    width_ratio: float = 0.36,
+    y_start_ratio: float = 0.08,
+    y_end_ratio: float = 0.88,
+) -> list[tuple[str, tuple[int, int]]]:
+    """Return OCR'd (text, (screen_x, screen_y)) items from the left chat/search sidebar."""
+    win_img, rect, (sx, sy) = capture_window_image(hwnd)
+    if win_img is None or rect == (0, 0, 0, 0):
+        return []
+    left, top, _right, _bottom = rect
+    pw, ph = win_img.size
+    x0_px = int(round(pw * 0.04))
+    x1_px = max(x0_px + 60, int(round(pw * width_ratio)))
+    y0_px = int(round(ph * y_start_ratio))
+    y1_px = max(y0_px + 60, int(round(ph * y_end_ratio)))
+    crop = win_img.crop((x0_px, y0_px, x1_px, y1_px))
+    lines = ocr_pil_image(crop, upscale=1.6, timeout=8.0)
+    items: list[tuple[str, tuple[int, int]]] = []
+    for ln in lines:
+        txt = _clean_ocr_text(ln.text)
+        if not txt or len(txt) > 36:
+            continue
+        if _CHROME_NOISE_RE.match(txt) or re.fullmatch(r"[\d:：/\-\s]+", txt):
+            continue
+        cx = left + int(round((x0_px + ln.x + ln.w / 2.0) / sx))
+        cy = top + int(round((y0_px + ln.y + ln.h / 2.0) / sy))
+        items.append((txt, (cx, cy)))
+    return items
+
+
 def inspect_chat_window(hwnd: int, app_label: str = "QQ") -> ChatWindowContext:
     """Capture bottom & header crops of a QQ/WeChat window and locate the real chat input box."""
     win_img, rect, (sx, sy) = capture_window_image(hwnd)
@@ -340,9 +464,9 @@ def inspect_chat_window(hwnd: int, app_label: str = "QQ") -> ChatWindowContext:
     w = max(1, right - left)
     pw, ph = win_img.size
 
-    # Bottom crop (Send button area: 28%..100% width, bottom 200 logical px)
+    # Bottom crop (Send button area: 28%..100% width, bottom 220 logical px)
     bx0_log = left + int(w * 0.28)
-    by0_log = max(top, bottom - 200)
+    by0_log = max(top, bottom - 220)
     bx0_px = max(0, int(round((bx0_log - left) * sx)))
     by0_px = max(0, int(round((by0_log - top) * sy)))
     bottom_lines: list[OCRLine] = []
@@ -355,16 +479,17 @@ def inspect_chat_window(hwnd: int, app_label: str = "QQ") -> ChatWindowContext:
             if any(_SEND_BTN_RE.search(ln.text) for ln in inv_lines):
                 bottom_lines = inv_lines
 
-    # Header crop (Active chat partner name)
-    hx0_px = max(0, int(round(pw * 0.28)))
-    hx1_px = max(hx0_px + 40, int(round(pw * 0.88)))
-    hy1_px = min(ph, max(24, int(round(85 * sy))))
+    # Header crop (Active chat partner name — QQNT places partner at y=85..125, below top signature chrome!)
+    hx0_px = max(0, int(round(pw * 0.33)))
+    hx1_px = max(hx0_px + 40, int(round(pw * 0.78)))
+    hy0_px = max(0, int(round(48 * sy)))
+    hy1_px = min(ph, max(hy0_px + 40, int(round(145 * sy))))
     header_lines: list[OCRLine] = []
-    if hx1_px - hx0_px > 20 and hy1_px > 16:
-        h_img = win_img.crop((hx0_px, 0, hx1_px, hy1_px))
+    if hx1_px - hx0_px > 20 and hy1_px - hy0_px > 16:
+        h_img = win_img.crop((hx0_px, hy0_px, hx1_px, hy1_px))
         header_lines = ocr_pil_image(h_img, upscale=1.8)
 
-    return _parse_chat_context_from_ocr(
+    ctx = _parse_chat_context_from_ocr(
         app_label,
         hwnd,
         rect,
@@ -373,6 +498,20 @@ def inspect_chat_window(hwnd: int, app_label: str = "QQ") -> ChatWindowContext:
         header_lines,
         scale=(sx, sy),
     )
+    if ctx.send_button_xy is None or ctx.input_box_xy is None:
+        pill = _detect_send_button_pill(win_img, rect, scale=(sx, sy))
+        if pill is not None:
+            send_xy, input_xy = pill
+            return ChatWindowContext(
+                app=ctx.app,
+                hwnd=ctx.hwnd,
+                rect=ctx.rect,
+                chat_partner=ctx.chat_partner,
+                has_open_chat=True,
+                send_button_xy=send_xy,
+                input_box_xy=input_xy,
+            )
+    return ctx
 
 
 def text_matches_expected(observed: str, expected: str) -> bool:
@@ -406,8 +545,11 @@ def verify_input_box_contains(
     _ix, iy = input_xy
     x0_px = max(0, int(round(pw * 0.28)))
     x1_px = max(x0_px + 40, pw - int(round(16 * sx)))
-    y0_px = max(0, int(round((max(top, iy - 55) - top) * sy)))
-    y1_px = min(ph, int(round((min(bottom, iy + 65) - top) * sy)))
+    # QQNT renders pasted first line near top of composer (~150-200px above Send button)
+    y0_log = max(top, iy - 190)
+    y1_log = min(bottom, iy + 95)
+    y0_px = max(int(round(ph * 0.68)), int(round((y0_log - top) * sy)))
+    y1_px = min(int(round(ph * 0.99)), int(round((y1_log - top) * sy)))
     if x1_px <= x0_px + 20 or y1_px <= y0_px + 16:
         return False, ""
     try:

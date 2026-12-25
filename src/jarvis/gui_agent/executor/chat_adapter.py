@@ -28,7 +28,12 @@ from jarvis.os_control.desktop import (
     _win32_set_clipboard,
     _win32_snapshot_clipboard_formats,
 )
-from jarvis.os_control.sky_context import inspect_chat_window, verify_input_box_contains
+from jarvis.os_control.sky_context import (
+    find_chat_search_box_ocr,
+    find_sidebar_contact_ocr,
+    inspect_chat_window,
+    verify_input_box_contains,
+)
 from jarvis.os_control.windows import AppLauncher
 
 
@@ -255,6 +260,87 @@ class ChatAdapter:
                 return hit, []
         return None, []
 
+    def _is_electron_opaque_uia(self, hwnd: int) -> bool:
+        """True when an Electron chat client (e.g. QQNT) exposes <=4 UIA nodes and zero EditControls."""
+        if not self._is_real_hwnd(hwnd):
+            return False
+        controls = self.sensor.read_uia_controls(hwnd=hwnd, max_controls=24, max_depth=4)
+        if len(controls) > 4:
+            return False
+        return not any(c.control_type in ("EditControl", "DocumentControl", "SearchBoxControl") for c in controls)
+
+    async def _select_contact_opaque_uia(
+        self,
+        win: Any,
+        spec: ChatAppSpec,
+        contact_q: str,
+        *,
+        token: CancellationToken | None = None,
+    ) -> tuple[bool, str | None, list[str], str]:
+        """Safe 3-stage contact selection for opaque-UIA Electron apps (QQNT):
+        Stage 0: active chat header already matches contact_q -> no search needed!
+        Stage 1: left sidebar OCR click if contact is already visible.
+        Stage 2: click OCR'd top-left '搜索' box -> paste -> OCR dropdown -> click exact match (never blind Enter!).
+
+        Returns (selected, matched_name, ambiguous_candidates, error_msg).
+        """
+        # Stage 0: Already chatting with target contact?
+        self._last_stage0_ctx = None
+        ctx0 = await asyncio.to_thread(inspect_chat_window, win.hwnd, spec.label)
+        if ctx0.chat_partner:
+            hit0, _ = match_contact_strict(contact_q, [ctx0.chat_partner])
+            if hit0 is not None:
+                self._last_stage0_ctx = ctx0
+                return True, hit0, [], ""
+
+        # Stage 1: Visible left sidebar contact list (zero typing!)
+        sidebar_items = await asyncio.to_thread(find_sidebar_contact_ocr, win.hwnd)
+        if sidebar_items:
+            names = [txt for txt, _xy in sidebar_items]
+            hit1, ambig1 = match_contact_strict(contact_q, names)
+            if ambig1 and len(ambig1) > 1 and not hit1:
+                return False, None, ambig1, "联系人匹配不唯一"
+            if hit1 is not None:
+                xy = next(xy for txt, xy in sidebar_items if txt == hit1)
+                self.desktop.mouse_action("click", x=xy[0], y=xy[1])
+                await cancellable_sleep(0.45, token=token)
+                return True, hit1, [], ""
+
+        # Stage 2: Click top-left OCR'd '搜索' box -> paste -> OCR dropdown -> click unique match
+        search_xy = await asyncio.to_thread(find_chat_search_box_ocr, win.hwnd)
+        if search_xy is None:
+            return False, None, [], f"未定位到{spec.label}顶部搜索框"
+        self.desktop.mouse_action("click", x=search_xy[0], y=search_xy[1])
+        if not await cancellable_sleep(0.3, token=token):
+            return False, None, [], "已暂停"
+        self.desktop.send_hotkey("ctrl+a")
+        if not _win32_set_clipboard(contact_q):
+            return False, None, [], "写入剪贴板失败"
+        self.desktop.send_hotkey("ctrl+v")
+        if not await cancellable_sleep(0.85, token=token):
+            return False, None, [], "已暂停"
+
+        dd_items = await asyncio.to_thread(
+            find_sidebar_contact_ocr,
+            win.hwnd,
+            width_ratio=0.44,
+            y_start_ratio=0.10,
+            y_end_ratio=0.75,
+        )
+        dd_names = [txt for txt, _xy in dd_items]
+        hit2, ambig2 = match_contact_strict(contact_q, dd_names)
+        if ambig2 and len(ambig2) > 1 and not hit2:
+            self.desktop.send_hotkey("escape")
+            return False, None, ambig2, "联系人匹配不唯一"
+        if hit2 is not None:
+            xy2 = next(xy for txt, xy in dd_items if txt == hit2)
+            self.desktop.mouse_action("click", x=xy2[0], y=xy2[1])
+            await cancellable_sleep(0.5, token=token)
+            return True, hit2, [], ""
+
+        self.desktop.send_hotkey("escape")
+        return False, None, [], f"在{spec.label}搜索结果中未找到「{contact_q}」"
+
     def _is_real_hwnd(self, hwnd: int) -> bool:
         return bool(sys.platform == "win32" and hwnd and ctypes.windll.user32.IsWindow(int(hwnd)))
 
@@ -422,57 +508,94 @@ class ChatAdapter:
         matched_contact = win.title if used_detached else contact_q
         method_used = "uia_clipboard"
         input_xy: tuple[int, int] | None = None
+        self._last_stage0_ctx = None
         verified = False
         try:
             if contact_q and not used_detached:
-                self.desktop.send_hotkey(spec.search_hotkey)
-                if not await cancellable_sleep(0.35, token=token):
-                    return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
-                # HARD SAFETY CHECK (A2-1): verify focus is in search box BEFORE pasting or pressing Enter!
-                ok_sb, sb_err = self._verify_search_box_focused(win.hwnd)
-                if not ok_sb:
-                    return StepExecutionResult(ok=False, action="chat_draft", error=sb_err, data={"sent": False, "verified": False})
-                self.desktop.send_hotkey("ctrl+a")
-                if not _win32_set_clipboard(contact_q):
-                    return StepExecutionResult(ok=False, action="chat_draft", error="写入剪贴板失败")
-                self.desktop.send_hotkey("ctrl+v")
-                if not await cancellable_sleep(0.8, token=token):
-                    return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
-                hit_name, ambiguous = self._select_contact_uia(win.hwnd, contact_q)
-                if ambiguous:
-                    return StepExecutionResult(
-                        ok=False,
-                        action="chat_draft",
-                        needs_confirm=True,
-                        confirm_prompt=f"找到多个匹配联系人：{'、'.join(ambiguous[:4])}，请问要选哪一个？",
-                        confirm_options=ambiguous[:4] + ["取消"],
-                        error="联系人匹配不唯一",
-                        data={"app": spec.label, "candidates": ambiguous[:5], "sent": False},
+                # Stage 0 / opaque-UIA visual flow (handles Electron QQNT exposing only WindowControl+PaneControl!)
+                if self._is_electron_opaque_uia(win.hwnd):
+                    method_used = "ocr_clipboard"
+                    sel_ok, hit_name, ambiguous, sel_err = await self._select_contact_opaque_uia(
+                        win,
+                        spec,
+                        contact_q,
+                        token=token,
                     )
-                if hit_name:
-                    matched_contact = hit_name
+                    if ambiguous:
+                        return StepExecutionResult(
+                            ok=False,
+                            action="chat_draft",
+                            needs_confirm=True,
+                            confirm_prompt=f"找到多个匹配联系人：{'、'.join(ambiguous[:4])}，请问要选哪一个？",
+                            confirm_options=ambiguous[:4] + ["取消"],
+                            error="联系人匹配不唯一",
+                            data={"app": spec.label, "candidates": ambiguous[:5], "sent": False},
+                        )
+                    if not sel_ok:
+                        return StepExecutionResult(
+                            ok=False,
+                            action="chat_draft",
+                            method_used=method_used,
+                            error=sel_err or f"未能在{spec.label}选中「{contact_q}」",
+                            data={"app": spec.label, "contact": contact_q, "sent": False, "verified": False},
+                        )
+                    matched_contact = hit_name or contact_q
                 else:
-                    # Re-verify search box focus right before Enter so we can NEVER send contact name into chat!
-                    ok_sb2, sb_err2 = self._verify_search_box_focused(win.hwnd)
-                    if not ok_sb2:
-                        return StepExecutionResult(ok=False, action="chat_draft", error=sb_err2, data={"sent": False, "verified": False})
-                    self.desktop.send_hotkey("enter")
-                if not await cancellable_sleep(0.55, token=token):
-                    return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
+                    self.desktop.send_hotkey(spec.search_hotkey)
+                    if not await cancellable_sleep(0.35, token=token):
+                        return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
+                    # HARD SAFETY CHECK (A2-1): verify focus is in search box BEFORE pasting or pressing Enter!
+                    ok_sb, sb_err = self._verify_search_box_focused(win.hwnd)
+                    if not ok_sb:
+                        return StepExecutionResult(ok=False, action="chat_draft", error=sb_err, data={"sent": False, "verified": False})
+                    self.desktop.send_hotkey("ctrl+a")
+                    if not _win32_set_clipboard(contact_q):
+                        return StepExecutionResult(ok=False, action="chat_draft", error="写入剪贴板失败")
+                    self.desktop.send_hotkey("ctrl+v")
+                    if not await cancellable_sleep(0.8, token=token):
+                        return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
+                    hit_name, ambiguous = self._select_contact_uia(win.hwnd, contact_q)
+                    if ambiguous:
+                        return StepExecutionResult(
+                            ok=False,
+                            action="chat_draft",
+                            needs_confirm=True,
+                            confirm_prompt=f"找到多个匹配联系人：{'、'.join(ambiguous[:4])}，请问要选哪一个？",
+                            confirm_options=ambiguous[:4] + ["取消"],
+                            error="联系人匹配不唯一",
+                            data={"app": spec.label, "candidates": ambiguous[:5], "sent": False},
+                        )
+                    if hit_name:
+                        matched_contact = hit_name
+                    else:
+                        # Re-verify search box focus right before Enter so we can NEVER send contact name into chat!
+                        ok_sb2, sb_err2 = self._verify_search_box_focused(win.hwnd)
+                        if not ok_sb2:
+                            return StepExecutionResult(ok=False, action="chat_draft", error=sb_err2, data={"sent": False, "verified": False})
+                        self.desktop.send_hotkey("enter")
+                    if not await cancellable_sleep(0.55, token=token):
+                        return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
                 # Refresh window handle in case a detached chat window opened
                 new_win = self.desktop.find_window(matched_contact) or self.desktop.find_window(spec.canonical)
                 if new_win is not None:
                     win = new_win
 
-            # Locate composer input box: UIA first, WinRT OCR Send-button anchor fallback. NO blind proportional coords!
-            input_xy = self._find_input_via_uia(win.hwnd)
-            if input_xy is None:
-                method_used = "ocr_clipboard"
-                ctx = await asyncio.to_thread(inspect_chat_window, win.hwnd, spec.label)
-                if ctx.input_box_xy is not None:
-                    input_xy = ctx.input_box_xy
-                if not matched_contact and ctx.chat_partner:
-                    matched_contact = ctx.chat_partner
+            # Locate composer input box: reuse Stage 0 context if valid, else UIA first, then WinRT OCR / pill anchor
+            cached_ctx = getattr(self, "_last_stage0_ctx", None)
+            self._last_stage0_ctx = None
+            if cached_ctx is not None and cached_ctx.hwnd == win.hwnd and cached_ctx.input_box_xy is not None:
+                input_xy = cached_ctx.input_box_xy
+                if not matched_contact and cached_ctx.chat_partner:
+                    matched_contact = cached_ctx.chat_partner
+            else:
+                input_xy = self._find_input_via_uia(win.hwnd)
+                if input_xy is None:
+                    method_used = "ocr_clipboard"
+                    ctx = await asyncio.to_thread(inspect_chat_window, win.hwnd, spec.label)
+                    if ctx.input_box_xy is not None:
+                        input_xy = ctx.input_box_xy
+                    if not matched_contact and ctx.chat_partner:
+                        matched_contact = ctx.chat_partner
 
             if input_xy is None:
                 return StepExecutionResult(
@@ -483,11 +606,23 @@ class ChatAdapter:
                     data={"app": spec.label, "contact": matched_contact, "sent": False, "verified": False},
                 )
 
+            # Re-assert foreground right before clicking (OCR calls take ~1s during which focus may drift)
+            if self._is_real_hwnd(win.hwnd) and int(ctypes.windll.user32.GetForegroundWindow()) != int(win.hwnd):
+                self.desktop.focus_window(spec.canonical)
+                await cancellable_sleep(0.2, token=token)
+
             self.desktop.mouse_action("click", x=input_xy[0], y=input_xy[1])
-            if not await cancellable_sleep(0.18, token=token):
+            if not await cancellable_sleep(0.22, token=token):
                 return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
 
             ok_cf, cf_err = self._verify_composer_focused(win.hwnd)
+            if not ok_cf and self._is_real_hwnd(win.hwnd):
+                # Retry focus + click once if another window briefly stole foreground
+                self.desktop.focus_window(spec.canonical)
+                await cancellable_sleep(0.25, token=token)
+                self.desktop.mouse_action("click", x=input_xy[0], y=input_xy[1])
+                await cancellable_sleep(0.2, token=token)
+                ok_cf, cf_err = self._verify_composer_focused(win.hwnd)
             if not ok_cf:
                 return StepExecutionResult(ok=False, action="chat_draft", error=cf_err, data={"sent": False, "verified": False})
 
@@ -581,17 +716,27 @@ class ChatAdapter:
         # On real Win32 windows, verify the message actually left the input box!
         if self._is_real_hwnd(win.hwnd):
             uia_after = self._read_focused_edit_value()
-            if uia_after is not None and sent_text in uia_after:
+            still_in_box = False
+            if uia_after is not None:
+                still_in_box = sent_text in uia_after
+            elif draft.input_xy is not None:
+                still_in_box, _ = await asyncio.to_thread(verify_input_box_contains, win.hwnd, draft.input_xy, sent_text)
+            if still_in_box:
                 ctx = await asyncio.to_thread(inspect_chat_window, win.hwnd, spec.label)
                 if ctx.send_button_xy is not None:
                     self.desktop.mouse_action("click", x=ctx.send_button_xy[0], y=ctx.send_button_xy[1])
-                    await cancellable_sleep(0.3, token=token)
+                    await cancellable_sleep(0.35, token=token)
                 uia_retry = self._read_focused_edit_value()
-                if uia_retry is not None and sent_text in uia_retry:
+                still_retry = False
+                if uia_retry is not None:
+                    still_retry = sent_text in uia_retry
+                elif draft.input_xy is not None:
+                    still_retry, _ = await asyncio.to_thread(verify_input_box_contains, win.hwnd, draft.input_xy, sent_text)
+                if still_retry:
                     return StepExecutionResult(
                         ok=False,
                         action="chat_send",
-                        error="按下回车后消息仍在输入框（可能设为Ctrl+Enter发送），请手动确认",
+                        error="按下回车和点击发送按钮后消息仍在输入框，请手动确认",
                     )
 
         self.active_draft = None
