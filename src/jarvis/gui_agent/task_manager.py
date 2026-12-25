@@ -41,11 +41,21 @@ from jarvis.os_control.desktop import DesktopController
 from jarvis.os_control.windows import AppLauncher
 
 _INTERRUPT_MODIFY_RE = re.compile(r"(停一下|等一下|等等|停|不对|改成|换成|改为|别发|先别|取消|算了)")
+_PROGRESS_QUERY_RE = re.compile(r"(到哪了|到哪步|进度|在干嘛|在干什么|还要多久|卡住了?吗|做到哪)")
+_ACTION_VERB_RE = re.compile(r"(打开|关闭|搜索|发送|输入|点击|下载|播放|切换|改成|换成)")
 _PURE_PAUSE_RE = re.compile(r"^(?:停|停一下|先停一下|等一下|等等|暂停|先别动|慢着)[吧啊呀。！!\s]*$")
-_RESUME_RE = re.compile(r"^(?:继续|你继续|你继续吧|恢复|接着做|继续执行)[吧啊。！!\s]*$")
+_RESUME_RE = re.compile(r"^(?:继续|你继续|你继续吧|恢复|接着做|继续执行)[吧啊呀。！!\s]*$")
 _SUPPLEMENT_RE = re.compile(r"(顺便|再帮我|还要|同时|顺带)")
 _REPLAY_QUERY_RE = re.compile(r"(刚才那几步|重放给我看|操作回放|回放一下|重放步骤)")
-_CONFIRM_YES_RE = re.compile(r"^(?:发送|发出去|确认发送|确认|允许|可以|好的|发吧|直接发|发过去|嗯发吧|临时隐藏|隐藏|隐藏它)[吧啊。！!]*$")
+_CONFIRM_YES_RE = re.compile(r"^(?:发送|发出去|确认发送|确认|允许|可以|好的|发吧|直接发|发过去|嗯发吧|临时隐藏|隐藏|隐藏它|替换|确认替换|补全|确认补全)[吧啊。！!]*$")
+
+
+def is_progress_query(text: str) -> bool:
+    """Return True when input is a read-only progress question without action verbs."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    return bool(_PROGRESS_QUERY_RE.search(t) and not _ACTION_VERB_RE.search(t))
 _CONFIRM_NO_RE = re.compile(r"^(?:取消|不发|不要发|别发|算了|拒绝|不允许)[吧啊。！!]*$")
 _CLEAR_RE = re.compile(r"^(?:清空|清空输入框|删掉|全删|清掉)[吧啊。！!]*$")
 _READ_DRAFT_RE = re.compile(r"^(?:先念一遍|念一遍|读一下|读一遍|念给我听)[吧啊。！!]*$")
@@ -171,6 +181,10 @@ class GUITaskManager:
         self._running_flag = False
         self._speech_active = False
         self._speech_hold_until = 0.0
+        self._speech_hold_started_at = 0.0
+        self._hold_notified = False
+        self._speech_hold_remind_s = 6.0
+        self.input_ledger = getattr(self.executor, "input_ledger", None)
 
     def update_config(self, config: AppConfig, llm: LLMProvider | None = None) -> None:
         self.config = config
@@ -244,6 +258,9 @@ class GUITaskManager:
         if not self._running_flag:
             return
         with self._state_lock:
+            if not self._speech_active:
+                self._speech_hold_started_at = time.monotonic()
+                self._hold_notified = False
             self._speech_active = True
             self._speech_hold_until = float("inf")
 
@@ -259,17 +276,51 @@ class GUITaskManager:
         with self._state_lock:
             self._speech_active = False
             self._speech_hold_until = 0.0
+            self._speech_hold_started_at = 0.0
+            self._hold_notified = False
 
     async def _wait_for_speech_hold(self) -> None:
         while self._running_flag:
+            should_notify = False
             with self._state_lock:
                 if self._speech_active:
                     delay = 0.05
+                    if (
+                        not self._hold_notified
+                        and self._speech_hold_started_at > 0.0
+                        and (time.monotonic() - self._speech_hold_started_at) >= self._speech_hold_remind_s
+                    ):
+                        self._hold_notified = True
+                        should_notify = True
                 else:
                     delay = self._speech_hold_until - time.monotonic()
+            if should_notify and self._speak_fn is not None:
+                try:
+                    self._speak_fn("我在等你说完")
+                except Exception:
+                    pass
             if delay <= 0:
                 return
             await asyncio.sleep(min(0.05, max(0.01, delay)))
+
+    def _build_progress_reply(self) -> str:
+        with self._state_lock:
+            task = self._active_task
+            remaining = len(self._remaining_steps)
+        if task is None:
+            return "当前没有正在执行的任务。"
+        total = max(int(task.total_steps or 0), int(task.completed_steps or 0) + remaining)
+        cur_step = min(total, int(task.completed_steps or 0) + 1) if total > 0 else 1
+        parts = [f"正在执行第{cur_step}步，共{total}步，还剩{remaining}步" if total > 0 else f"正在执行：{task.goal}"]
+        try:
+            recent = self.logger.load_task_steps(task.task_id)[-3:]
+        except Exception:
+            recent = []
+        if recent:
+            last_summary = str(recent[-1].get("result_summary") or "").strip()
+            if last_summary:
+                parts.append(f"刚完成：{last_summary[:24]}")
+        return "；".join(parts)
 
     def pause(self, reason: str = "已暂停") -> dict[str, Any]:
         self._clear_speech_hold()
@@ -307,7 +358,9 @@ class GUITaskManager:
         cleaned = (text or "").strip()
         if not cleaned:
             return ""
-        self._clear_speech_hold()
+        readonly_progress = self._running_flag and is_progress_query(cleaned)
+        if not readonly_progress:
+            self._clear_speech_hold()
 
         # 1. Replay query
         if self.is_replay_query(cleaned):
@@ -317,7 +370,7 @@ class GUITaskManager:
                 self._speak_fn(msg[:40])
             return msg
 
-        # 2. If a task is currently running -> pure pause, interrupt/modify, merge, or queue (max 3)
+        # 2. If a task is currently running -> pure pause, read-only progress query, interrupt/modify, merge, or queue (max 3)
         if self._running_flag:
             if _PURE_PAUSE_RE.match(cleaned):
                 with self._state_lock:
@@ -327,6 +380,17 @@ class GUITaskManager:
                     self._correction_seq += 1
                 self.pause("已暂停")
                 return "已暂停，请说后续指示。"
+            if readonly_progress:
+                with self._state_lock:
+                    self._speech_active = False
+                    self._speech_hold_until = max(self._speech_hold_until, time.monotonic() + 0.35)
+                reply = self._build_progress_reply()
+                if self._speak_fn is not None:
+                    try:
+                        self._speak_fn(reply)
+                    except Exception:
+                        pass
+                return reply
             kind = classify_mid_task_input(cleaned)
             if kind == "interrupt_modify":
                 with self._state_lock:

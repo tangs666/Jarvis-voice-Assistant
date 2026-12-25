@@ -162,6 +162,7 @@ class ActionVerifier:
                 or "请告诉我安装路径" in result.error
                 or "管理员权限开的" in result.error
                 or "手动输入" in result.error
+                or "输入校验不一致（已重试1次" in result.error
             ):
                 return VerificationResult(
                     passed=False,

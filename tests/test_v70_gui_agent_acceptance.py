@@ -20,7 +20,7 @@ from jarvis.gui_agent.executor import (
     FileDesktopAdapter,
     VideoAdapter,
 )
-from jarvis.gui_agent.models import ActionType, ScreenObservation, WindowMeta
+from jarvis.gui_agent.models import ActionPlan, ActionType, GUIAction, ScreenObservation, WindowMeta
 from jarvis.gui_agent.safety import AppWhitelistGuard, EmergencyStopController
 from jarvis.gui_agent.task_manager import GUITaskManager
 
@@ -297,3 +297,89 @@ async def test_case_11_speech_soft_pause_preserves_running_task(tmp_path: Path) 
     assert tm.is_running is True
     assert tm.emergency_stop.is_stopped is False
     tm._running_flag = False
+
+
+async def test_case_12_mid_task_progress_query_readonly(tmp_path: Path) -> None:
+    """12. 任务中问'现在做到哪了' -> 只读播报进度，原任务不中断不重来并正常完成."""
+    spoken: list[str] = []
+    tm, desktop, sensor, _cdp = _build_harness(tmp_path, spoken=spoken)
+    sensor.get_active_window_meta.return_value = WindowMeta(
+        hwnd=1001, title="抖音-记录美好生活", process="douyin.exe", rect=(0, 0, 1280, 720)
+    )
+    sensor.capture_screen_pil.side_effect = [
+        Image.fromarray(np.full((60, 60, 3), 10, dtype=np.uint8)),
+        Image.fromarray(np.full((60, 60, 3), 160, dtype=np.uint8)),
+        Image.fromarray(np.full((60, 60, 3), 160, dtype=np.uint8)),
+        Image.fromarray(np.full((60, 60, 3), 240, dtype=np.uint8)),
+    ]
+    progress_replies: list[str] = []
+    count = [0]
+
+    async def _ask_mid_task():
+        await asyncio.sleep(0.05)
+        progress_replies.append(await tm.handle_user_input("现在做到哪了"))
+
+    def _hotkey(k: str):
+        if k == "down":
+            count[0] += 1
+        return True, "ok"
+
+    desktop.send_hotkey.side_effect = _hotkey
+    querier = asyncio.create_task(_ask_mid_task())
+    final_reply = await tm.handle_user_input("下滑两个视频")
+    await querier
+
+    assert progress_replies and "第" in progress_replies[0] and "共" in progress_replies[0]
+    assert count[0] == 2
+    assert "下滑2个视频" in final_reply
+
+
+async def test_case_13_rewrite_protects_foreign_typed_text(tmp_path: Path) -> None:
+    """13. 输入框已有手打内容时改口输入 -> 先询问是否替换，确认'替换'后才覆盖且不自动发送."""
+    spoken: list[str] = []
+    tm, desktop, sensor, _cdp = _build_harness(tmp_path, spoken=spoken)
+    sensor.get_active_window_meta.return_value = WindowMeta(hwnd=3003, title="记事本", process="notepad.exe")
+    sensor.check_sensitive_block.return_value = (False, "")
+
+    field_state = {"text": "我手打的草稿", "selected": "0"}
+    clip_state = {"text": ""}
+
+    def _hk(combo: str):
+        if combo == "ctrl+a":
+            field_state["selected"] = "1"
+        elif combo == "ctrl+v":
+            if field_state["selected"] == "1":
+                field_state["text"] = clip_state["text"]
+                field_state["selected"] = "0"
+            else:
+                field_state["text"] += clip_state["text"]
+        return True, "ok"
+
+    desktop.send_hotkey.side_effect = _hk
+
+    async def _fake_read(active_win, *, ctx, include_ocr=False):
+        return field_state["text"], "uia"
+
+    tm.executor._read_input_text = _fake_read  # type: ignore[method-assign]
+
+    async def _fast_sleep(_s: float, token=None) -> bool:
+        return True
+
+    plan = ActionPlan(
+        goal="在记事本输入新内容",
+        steps=[GUIAction(action=ActionType.TYPE, target="editor", text="新内容")],
+        source="deterministic",
+    )
+    with (
+        patch("jarvis.gui_agent.executor.action_executor._win32_get_clipboard", side_effect=lambda: clip_state["text"]),
+        patch("jarvis.gui_agent.executor.action_executor._win32_set_clipboard", side_effect=lambda v: (clip_state.__setitem__("text", v) or True)),
+        patch("jarvis.gui_agent.executor.action_executor.cancellable_sleep", side_effect=_fast_sleep),
+    ):
+        prompt = await tm._run_steps_plan(plan)
+        assert prompt == "输入框里有你自己打的内容，要我替换吗？"
+        assert field_state["text"] == "我手打的草稿"
+        desktop.send_hotkey.assert_not_called()
+
+        done = await tm.handle_user_input("替换")
+        assert "已输入文字" in done
+        assert field_state["text"] == "新内容"

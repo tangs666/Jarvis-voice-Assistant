@@ -22,6 +22,7 @@ from jarvis.gui_agent.executor.browser_adapter import BrowserAdapter
 from jarvis.gui_agent.executor.chat_adapter import ChatAdapter
 from jarvis.gui_agent.executor.file_adapter import FileDesktopAdapter
 from jarvis.gui_agent.executor.video_adapter import VideoAdapter
+from jarvis.gui_agent.input_ledger import InputLedger, classify_input_verification
 from jarvis.gui_agent.models import ActionType, GUIAction, StepExecutionResult
 from jarvis.gui_agent.overlay_coexist import DEFAULT_KNOWN_CONFLICT_OVERLAYS, get_window_process_name
 from jarvis.gui_agent.safety import (
@@ -82,6 +83,8 @@ class ActionExecutor:
         self.whitelist = whitelist
         self.emergency_stop = emergency_stop
         self.mouse_monitor = mouse_monitor
+        self.input_ledger = InputLedger()
+        self._last_active_win: Any = None
         self._last_occlusion: tuple[bool, int, str, str] = (False, 0, "", "")
         self.known_conflict_overlays: set[str] = {
             p.strip().lower()
@@ -209,6 +212,7 @@ class ActionExecutor:
                 error=f"等待高危确认：{risk_reason}",
             )
 
+        self._last_active_win = active_win
         t0 = time.perf_counter()
         res = await self._dispatch(action, context)
         if not res.latency_ms:
@@ -256,10 +260,16 @@ class ActionExecutor:
             return await self.chat.draft_message(action.app, action.contact, action.text, token=ctx.token)
 
         if act == ActionType.CHAT_SEND:
-            return await self.chat.confirm_send(token=ctx.token)
+            res = await self.chat.confirm_send(token=ctx.token)
+            if res.ok:
+                self.input_ledger.mark_committed()
+            return res
 
         if act == ActionType.CHAT_CLEAR:
-            return await self.chat.clear_and_retype(new_text=action.text, token=ctx.token)
+            res = await self.chat.clear_and_retype(new_text=action.text, token=ctx.token)
+            if res.ok:
+                self.input_ledger.clear()
+            return res
 
         if act == ActionType.CHAT_READ_DRAFT:
             return self.chat.read_draft()
@@ -291,25 +301,7 @@ class ActionExecutor:
             return self.files.take_screenshot(save_path=action.path)
 
         if act == ActionType.TYPE:
-            # ALWAYS prefer clipboard paste for Chinese / reliable Unicode input!
-            text = action.text
-            if not text:
-                return StepExecutionResult(ok=False, action=act.value, error="输入文字为空")
-            prev = _win32_get_clipboard()
-            prev_formats = _win32_snapshot_clipboard_formats() if prev is None else []
-            try:
-                if not _win32_set_clipboard(text):
-                    return StepExecutionResult(ok=False, action=act.value, error="写入剪贴板失败")
-                ok, msg = self.desktop.send_hotkey("ctrl+v")
-                # Wait for async target apps to consume WM_PASTE BEFORE restoring prior clipboard
-                if ok:
-                    await cancellable_sleep(0.18, token=ctx.token)
-            finally:
-                if prev is not None:
-                    _win32_set_clipboard(prev)
-                elif prev_formats:
-                    _win32_restore_clipboard_formats(prev_formats)
-            return StepExecutionResult(ok=ok, action=act.value, method_used="clipboard_paste", summary="已输入文字" if ok else "", error="" if ok else msg)
+            return await self._exec_type(action, ctx, self._last_active_win)
 
         if act == ActionType.HOTKEY:
             combo = "+".join(action.keys) if action.keys else action.target
@@ -342,6 +334,222 @@ class ActionExecutor:
             )
 
         return StepExecutionResult(ok=False, action=act.value, error=f"不支持的动作：{act.value}")
+
+    @staticmethod
+    def _is_real_win32_window(active_win: Any) -> bool:
+        if sys.platform != "win32" or active_win is None:
+            return False
+        hwnd = int(getattr(active_win, "hwnd", 0) or 0)
+        if not hwnd:
+            return False
+        try:
+            return bool(ctypes.windll.user32.IsWindow(hwnd))
+        except Exception:
+            return False
+
+    def _type_target_key(self, action: GUIAction, active_win: Any) -> str:
+        if action.target.strip():
+            return action.target.strip().lower()
+        if action.anchor.strip():
+            return action.anchor.strip().lower()
+        proc = str(getattr(active_win, "process", "") or "window").strip().lower()
+        hwnd = int(getattr(active_win, "hwnd", 0) or 0)
+        return f"{proc}:{hwnd}"
+
+    def _read_uia_input_value(self, active_win: Any) -> str | None:
+        if not self._is_real_win32_window(active_win):
+            return None
+        try:
+            import uiautomation as auto
+
+            ctrl = auto.GetFocusedControl()
+            if ctrl is None or bool(getattr(ctrl, "IsPassword", False)):
+                return None
+            vp = ctrl.GetValuePattern()
+            if vp is None:
+                return None
+            val = vp.Value
+            return None if val is None else str(val)
+        except Exception:
+            return None
+
+    async def _read_clipboard_input_value(self, active_win: Any, *, ctx: ExecutionContext) -> str | None:
+        if not self._is_real_win32_window(active_win):
+            return None
+        prev = _win32_get_clipboard()
+        prev_formats = _win32_snapshot_clipboard_formats() if prev is None else []
+        try:
+            ok_a, _ = self.desktop.send_hotkey("ctrl+a")
+            if not ok_a:
+                return None
+            ok_c, _ = self.desktop.send_hotkey("ctrl+c")
+            if not ok_c:
+                return None
+            await cancellable_sleep(0.08, token=ctx.token)
+            val = _win32_get_clipboard()
+            return "" if val is None else str(val)
+        except Exception:
+            return None
+        finally:
+            if prev is not None:
+                _win32_set_clipboard(prev)
+            elif prev_formats:
+                _win32_restore_clipboard_formats(prev_formats)
+
+    def _read_ocr_input_value(self, active_win: Any) -> str | None:
+        if not self._is_real_win32_window(active_win):
+            return None
+        try:
+            obs = self.sensor.observe(capture_screenshot=True, save_screenshot=False, include_controls=False, include_ocr=True)
+            if obs is None or obs.sensitive_blocked or not obs.ocr_lines:
+                return None
+            joined = "".join(str(it.get("text", "")) for it in obs.ocr_lines[:6]).strip()
+            return joined[:20] if joined else None
+        except Exception:
+            return None
+
+    async def _read_input_text(
+        self,
+        active_win: Any,
+        *,
+        ctx: ExecutionContext,
+        include_ocr: bool = False,
+    ) -> tuple[str | None, str]:
+        if not self._is_real_win32_window(active_win):
+            return None, "none"
+        uia_val = self._read_uia_input_value(active_win)
+        if uia_val is not None:
+            return uia_val, "uia"
+        clip_val = await self._read_clipboard_input_value(active_win, ctx=ctx)
+        if clip_val is not None:
+            return clip_val, "clipboard"
+        if include_ocr:
+            ocr_val = self._read_ocr_input_value(active_win)
+            if ocr_val is not None:
+                return ocr_val, "ocr"
+        return None, "none"
+
+    async def _exec_type(self, action: GUIAction, ctx: ExecutionContext, active_win: Any = None) -> StepExecutionResult:
+        """Clipboard-paste rewrite with InputLedger protection and Skydive-aligned 3-state verification."""
+        text = action.text
+        if not text:
+            return StepExecutionResult(ok=False, action=ActionType.TYPE.value, error="输入文字为空")
+
+        target_key = self._type_target_key(action, active_win)
+        pre_text, _pre_method = await self._read_input_text(active_win, ctx=ctx, include_ocr=False)
+        prev_expected = self.input_ledger.expect(target_key)
+        pre_stripped = (pre_text or "").strip()
+        exp_stripped = (prev_expected or "").strip()
+
+        if (
+            pre_stripped
+            and pre_stripped != exp_stripped
+            and not ctx.approved_high_risk
+            and not action.meta.get("allow_replace_foreign", False)
+        ):
+            return StepExecutionResult(
+                ok=False,
+                action=ActionType.TYPE.value,
+                method_used="input_ledger_guard",
+                needs_confirm=True,
+                confirm_prompt="输入框里有你自己打的内容，要我替换吗？",
+                confirm_options=["替换", "取消"],
+                error="检测到用户自打内容，等待替换确认",
+                data={"existing_text": pre_text[:80], "target": target_key},
+            )
+
+        need_select_all = bool(
+            pre_stripped
+            or exp_stripped
+            or ctx.approved_high_risk
+            or action.meta.get("replace", False)
+        )
+        last_post_text: str | None = None
+        last_method = "none"
+
+        for attempt in range(2):
+            prev = _win32_get_clipboard()
+            prev_formats = _win32_snapshot_clipboard_formats() if prev is None else []
+            try:
+                if need_select_all:
+                    ok_sel, msg_sel = self.desktop.send_hotkey("ctrl+a")
+                    if not ok_sel:
+                        return StepExecutionResult(ok=False, action=ActionType.TYPE.value, error=msg_sel)
+                if not _win32_set_clipboard(text):
+                    return StepExecutionResult(ok=False, action=ActionType.TYPE.value, error="写入剪贴板失败")
+                ok, msg = self.desktop.send_hotkey("ctrl+v")
+                # Wait for async target apps to consume WM_PASTE BEFORE restoring prior clipboard
+                if ok:
+                    await cancellable_sleep(0.18, token=ctx.token)
+            finally:
+                if prev is not None:
+                    _win32_set_clipboard(prev)
+                elif prev_formats:
+                    _win32_restore_clipboard_formats(prev_formats)
+
+            if not ok:
+                return StepExecutionResult(ok=False, action=ActionType.TYPE.value, error=msg)
+
+            post_text, post_method = await self._read_input_text(active_win, ctx=ctx, include_ocr=True)
+            last_post_text = post_text
+            last_method = post_method
+            state = classify_input_verification(text, post_text, method=post_method)
+
+            if state == "complete":
+                self.input_ledger.record(target_key, text, committed=False)
+                return StepExecutionResult(
+                    ok=True,
+                    action=ActionType.TYPE.value,
+                    method_used="clipboard_paste",
+                    summary="已输入文字",
+                    data={"verify_state": "complete", "verify_method": post_method, "target": target_key},
+                )
+
+            if state == "partial":
+                self.input_ledger.record(target_key, post_text or "", committed=False)
+                return StepExecutionResult(
+                    ok=False,
+                    action=ActionType.TYPE.value,
+                    method_used="clipboard_paste",
+                    needs_confirm=True,
+                    confirm_prompt="输入框只落入部分前缀，要我补全吗？",
+                    confirm_options=["补全", "取消"],
+                    error="输入不完整，等待补全确认",
+                    data={
+                        "verify_state": "partial",
+                        "verify_method": post_method,
+                        "observed": (post_text or "")[:80],
+                        "target": target_key,
+                    },
+                )
+
+            if state == "uncertain":
+                self.input_ledger.record(target_key, text, committed=False)
+                return StepExecutionResult(
+                    ok=True,
+                    action=ActionType.TYPE.value,
+                    method_used="clipboard_paste",
+                    summary="已输入文字",
+                    data={"verify_state": "uncertain", "degraded": True, "verify_method": post_method, "target": target_key},
+                )
+
+            # mismatch -> retry once with explicit select-all rewrite
+            need_select_all = True
+            if attempt == 0:
+                continue
+
+        return StepExecutionResult(
+            ok=False,
+            action=ActionType.TYPE.value,
+            method_used="clipboard_paste",
+            error="输入校验不一致（已重试1次仍不匹配）",
+            data={
+                "verify_state": "mismatch",
+                "verify_method": last_method,
+                "observed": (last_post_text or "")[:80],
+                "target": target_key,
+            },
+        )
 
     def inspect_point_occlusion(self, x: int, y: int, expected_hwnd: int) -> tuple[bool, int, str, str]:
         """Return (occluded, root_hwnd, process_name, title) for the window covering (x, y)."""
