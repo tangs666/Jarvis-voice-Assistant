@@ -147,7 +147,9 @@ body[data-mode="brain"] .right-chat { opacity: 0; pointer-events: none; }
 }
 body[data-mode="brain"] .brain-view { display: grid; }
 .brain-panel { padding: 14px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
-#brain-canvas { flex: 1; width: 100%; height: 100%; border-radius: 12px; background: rgba(0,0,0,0.22); }
+#brain-stage { position: relative; flex: 1; width: 100%; min-height: 0; border-radius: 12px; overflow: hidden; background: rgba(0,0,0,0.22); }
+#brain-canvas { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 12px; display: block; touch-action: none; }
+#brain-label-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; display: block; }
 
 /* Bottom Floating Voice-First Dock */
 .dock {

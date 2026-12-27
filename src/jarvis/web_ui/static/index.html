@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>糖果 Candy · J.A.R.V.I.S.-Style Mark XCIX // Volumetric HUD &amp; Brain UI</title>
-  <link rel="stylesheet" href="/static/style.css?v=57" />
+  <link rel="stylesheet" href="/static/style.css?v=71" />
 </head>
 <body data-mode="tactical">
   <canvas id="gl-canvas"></canvas>
@@ -85,8 +85,12 @@
   <!-- BaiLongma Brain UI Full View -->
   <section class="brain-view">
     <div class="brain-panel glass">
-      <div class="sec-title">MEMORY CORTEX // FORCE-DIRECTED GRAPH（拖拽节点 · 点击查看）</div>
-      <canvas id="brain-canvas"></canvas>
+      <div class="sec-title">NEURAL CORTEX // 3D SYNAPSE GRAPH（拖节点拉扯 · 拖空白旋转 · 滚轮缩放 · 点节点查看）</div>
+      <div id="brain-stage" style="position:relative;flex:1;min-height:0;">
+        <canvas id="brain-canvas"></canvas>
+        <canvas id="brain-label-canvas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;"></canvas>
+        <div id="brain-hud" style="position:absolute;top:8px;right:10px;pointer-events:none;font:11px Consolas,monospace;color:rgba(0,229,255,0.65);">3D CORTEX</div>
+      </div>
       <div id="mem-detail" class="k-meta">点击任意记忆节点查看详情。</div>
     </div>
     <div class="brain-panel glass">
@@ -250,8 +254,9 @@
 
   <div id="drop-overlay" class="drop-overlay">松开以挂载文档至 J.A.R.V.I.S. 大脑（PDF / Word / 代码 / 图片）</div>
 
-  <script src="/static/orb_webgl.js?v=70"></script>
-  <script src="/static/brain_graph.js?v=70"></script>
-  <script src="/static/app.js?v=70"></script>
+  <script src="/static/orb_webgl.js?v=71"></script>
+  <script src="/static/brain_math.js?v=71"></script>
+  <script src="/static/brain_graph.js?v=71"></script>
+  <script src="/static/app.js?v=71"></script>
 </body>
 </html>

@@ -1,0 +1,81 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const M = require(path.resolve(__dirname, "../../src/jarvis/web_ui/static/brain_math.js"));
+
+function assertClose(actual, expected, eps, msg) {
+  assert.ok(Math.abs(actual - expected) <= eps, `${msg || "mismatch"}: got ${actual}, expected ${expected}`);
+}
+
+// 1. Matrix multiply, column-major translation, lookAt, perspective, projectToScreen
+const view = M.mat4LookAt([0, 0, 8], [0, 0, 0], [0, 1, 0]);
+const proj = M.mat4Perspective((45 * Math.PI) / 180, 800 / 600, 0.1, 100.0);
+const vp = M.mat4Multiply(proj, view);
+assert.equal(vp.length, 16);
+
+const pView = M.mat4MulVec4(view, [1, 2, 0, 1]);
+assertClose(pView[0], 1, 1e-5, "view x");
+assertClose(pView[1], 2, 1e-5, "view y");
+assertClose(pView[2], -8, 1e-5, "view z");
+
+const pClip = M.mat4MulVec4(vp, [0, 0, 0, 1]);
+assertClose(pClip[3], 8, 1e-5, "clip w");
+
+const scr = M.projectToScreen([0, 0, 0], view, proj, 800, 600);
+assert.equal(scr.behind, false);
+assertClose(scr.x, 400, 1e-4, "screen center x");
+assertClose(scr.y, 300, 1e-4, "screen center y");
+
+// Column-major translation check
+const tr = new Float32Array([
+  1, 0, 0, 0,
+  0, 1, 0, 0,
+  0, 0, 1, 0,
+  5, -3, 2, 1,
+]);
+const trOut = M.mat4MulVec4(tr, [1, 2, 3, 1]);
+assert.deepEqual(trOut, [6, -1, 5, 1]);
+
+// 2. rayFromScreen & raySphere
+const ray = M.rayFromScreen(400, 300, 800, 600, [0, 0, 8], [0, 0, 0], (45 * Math.PI) / 180);
+assertClose(ray.dir[0], 0, 1e-6, "ray dir x");
+assertClose(ray.dir[1], 0, 1e-6, "ray dir y");
+assertClose(ray.dir[2], -1, 1e-6, "ray dir z");
+
+const tHit = M.raySphere([0, 0, 8], [0, 0, -1], [0, 0, 0], 2);
+assert.notEqual(tHit, null);
+assertClose(tHit, 6, 1e-6, "raySphere hit t");
+assert.equal(M.raySphere([0, 0, 8], [1, 0, 0], [0, 0, 0], 2), null);
+
+// 3. rayPlane
+const planeHit = M.rayPlane([0, 0, 5], [0, 0, -1], [0, 0, 0], [0, 0, 1]);
+assert.notEqual(planeHit, null);
+assertClose(planeHit[0], 0, 1e-6);
+assertClose(planeHit[1], 0, 1e-6);
+assertClose(planeHit[2], 0, 1e-6);
+assert.equal(M.rayPlane([0, 0, 5], [1, 0, 0], [0, 0, 0], [0, 0, 1]), null);
+
+// 4. bezier3
+assert.deepEqual(M.bezier3([0, 0, 0], [1, 1, 1], [2, 0, 0], 0), [0, 0, 0]);
+assert.deepEqual(M.bezier3([0, 0, 0], [1, 1, 1], [2, 0, 0], 1), [2, 0, 0]);
+
+// 5. fibonacciSphere(96)
+const fib = M.fibonacciSphere(96);
+assert.equal(fib.length, 96);
+const keys = new Set();
+for (const p of fib) {
+  assertClose(M.vLen(p), 1.0, 1e-6, "fib unit length");
+  keys.add(`${p[0].toFixed(3)},${p[1].toFixed(3)},${p[2].toFixed(3)}`);
+}
+assert.equal(keys.size, 96);
+
+// 6. coreDisplaceDir & mulberry32
+assert.equal(M.coreDisplaceDir([1, 0, 0], 0, 0), 1);
+const r1 = M.mulberry32(123);
+const r2 = M.mulberry32(123);
+for (let i = 0; i < 10; i++) {
+  assert.equal(r1(), r2());
+}
+
+console.log("brain_math smoke ok");
