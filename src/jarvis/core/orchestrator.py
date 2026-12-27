@@ -195,7 +195,16 @@ class JarvisOrchestrator:
             )
         )
 
-        self.memory = memory_store or MemoryStore(config.memory.resolved_db_path())
+        self.memory = memory_store or MemoryStore(
+            config.memory.resolved_db_path(),
+            embed_enabled=config.memory.embed_enabled,
+            embed_base_url=config.memory.embed_base_url or config.llm.ollama_base_url,
+            embed_model=config.memory.embed_model,
+            embed_timeout_s=config.memory.embed_timeout_s,
+            embed_fallback_hash=config.memory.embed_fallback_hash,
+            vector_candidate_limit=config.memory.vector_candidate_limit,
+            hybrid_rrf_k=config.memory.hybrid_rrf_k,
+        )
         self.session = self.memory.ensure_latest_session(persona_id=config.persona)
         self.custom_role_prompt: str | None = None
 

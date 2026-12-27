@@ -115,6 +115,13 @@ memory:
   db_path: data/jarvis.db
   max_history_per_session: 200
   recall_fact_limit: 6
+  # embed_enabled: true
+  # embed_model: nomic-embed-text
+  # embed_base_url: ""
+  # embed_timeout_s: 2.5
+  # embed_fallback_hash: true
+  # vector_candidate_limit: 30
+  # hybrid_rrf_k: 60
 
 gui_agent:
   startup_mode: manual

@@ -173,6 +173,13 @@ class MemoryConfig(BaseModel):
     db_path: str = "data/jarvis.db"
     max_history_per_session: int = Field(default=200, ge=10, le=1000)
     recall_fact_limit: int = Field(default=6, ge=0, le=20)
+    embed_enabled: bool = True
+    embed_model: str = "nomic-embed-text"
+    embed_base_url: str = ""
+    embed_timeout_s: float = Field(default=2.5, ge=0.1, le=30.0)
+    embed_fallback_hash: bool = True
+    vector_candidate_limit: int = Field(default=30, ge=5, le=200)
+    hybrid_rrf_k: int = Field(default=60, ge=10, le=200)
 
     def resolved_db_path(self, base_dir: Path | None = None) -> Path:
         p = Path(self.db_path)
