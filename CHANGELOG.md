@@ -5,6 +5,29 @@ All notable iterations of **J.A.R.V.I.S. Voice Assistant** are permanently prese
 
 ---
 
+## [v8.5.0] — Flicker-Free Tactical Orb, Deduplicated Permanent Memory & Auto-Growing 3D Brain (2026-12-27)
+- **配图与实测展示**：[`docs/releases/v8.5.0.md`](./docs/releases/v8.5.0.md)（含主光球实拍与 N=12/60/150 生长实拍）。
+- **主光球频闪/跳层/掉帧彻底修复**：移除动态 WebGL 上方全部 `backdrop-filter` 改用静态半透明渐变；`orb_webgl.js` 限长边 1280px、HUD 限 1.5x/30fps、缓存全量 uniform location、接入 `webglcontextlost/restored` 与大脑模式/隐藏页自动暂停。
+- **记忆写入去重（绝不自动遗忘）与防误抓**：`MemoryStore.remember_fact()` 按 NFKC+去空白标点规范化严格查重并刷新 `updated_at`、升级 `auto` 来源，不同信息永久保留；修复 `sentinel.py` 拒抓「我叫你……」假档案。
+- **大脑 3D 神经元自动生长**：`growthTargets(factCount)` 随记忆数量动态扩展胞体（28→160）、光纤（480→960）、突触节点（64→160）与轴突（上限 480）；服务端加载上限升至 500 条；全量 **`364 passed`**。
+
+## [v8.4.0] — Dual-Mode 3D Brain (Fiber Core + Neuron Network) & Targeted Clear Verification (2026-12-27)
+- **配图与实测展示**：[`docs/releases/v8.4.0.md`](./docs/releases/v8.4.0.md)。
+- **大脑 3D 双模式视觉重做**：支持一键切换「光纤星核（480 光纤 + 202 突触连线）」与「神经元网（28 胞体 + 1,169 树突/轴突 + 神经电脉冲流）」，真 WebGL2 60 FPS 验收通过。
+- **清空闭环与防幻觉**：目标清空意图路由、`clear_and_retype` 读回核验、防幻觉护栏与播报诊断日志节流（**`359 passed`**）。
+
+## [v8.3.0] — Hybrid Vector Memory, Local Archive, WebGL2 3D Brain & Diagnostics Pack (2026-12-26)
+- **配图与说明**：[`docs/releases/v8.3.0.md`](./docs/releases/v8.3.0.md)。
+- 叠词清空/取消统一与空输入免重试守卫；长期记忆向量嵌入 + FTS5/RRF 混合检索；本地文档档案库 `/archive` 与 `search_archive`；WebGL2 3D 记忆大脑 + Bloom 辉光与 `MEMORY_RECALLED` 召回光流；体检 Top 5 进程与 `/diag pack` 脱敏诊断包（**`350 passed`**）。
+
+## [v8.2.0] — Live Acceptance Hardening: Native Douyin, QQ Tray/Login & Voice Anti-Self-Interrupt (2026-12-26)
+- **配图与说明**：[`docs/releases/v8.2.0.md`](./docs/releases/v8.2.0.md)。
+- 抖音原生单路径检索与窗口名归一化；QQ 当前聊天框全口语覆盖、托盘隐藏窗检测、登录窗识别与联系人切换复核；语音终稿 3 秒残片去重、多段播报回声参考窗与可追溯 `paused_reason`。
+
+## [v8.1.0] — Full-Duplex Streaming Voice & Continuous Vision Upgrade Stages 0–4 (2026-12-25)
+- **配图与说明**：[`docs/releases/v8.1.0.md`](./docs/releases/v8.1.0.md)。
+- 全双工语音升级 0–4 阶段：流式 `PARTIAL_SPEECH`（850ms 硬超时 Flush + 300ms 预卷）、6 秒 Hold 进度追问、三态输入账本校验、默认关闭的异步受限预执行（1.5 秒安全撤销）与持续看屏多帧校验（**`255+ passed`**）。
+
 ## [v8.0.0] — QQNT Visual Chat Automation, Demo Video & Full Verified Release (2026-12-25)
 - **配图与演示视频**：详见 [`docs/releases/v8.0.0.md`](./docs/releases/v8.0.0.md) 与 [`docs/assets/releases/v8.0.0_demo.mp4`](./docs/assets/releases/v8.0.0_demo.mp4)。
 - **攻克 Electron QQNT 无 UIA 子控件难题**：新增排除 14px 窗口边框的蓝/绿圆角「发送」键像素检测（`_detect_send_button_pill`）、校准头部标题裁剪区（`y ∈ [48, 145]`）与粘贴校验带（`iy-190 .. iy+95`）。

@@ -11,21 +11,39 @@
 **简体中文** | [English](./README_EN.md) | [版本迭代日志 CHANGELOG](./CHANGELOG.md)
 
 [![Identity](https://img.shields.io/badge/Core_Name-糖果_Candy-ff6b9d?style=for-the-badge)](#核心特性--highlights)
-[![Version](https://img.shields.io/badge/Version-v8.0.0_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v8.5.0_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11+-00e5ff?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-WebGL2_GLSL_+_PyQt6-9370ff?style=for-the-badge)](#界面展示--visual-showcase)
 [![ASR](https://img.shields.io/badge/ASR-SenseVoiceSmall_INT8-00ff9d?style=for-the-badge)](#性能实测--benchmarks)
 [![TTS](https://img.shields.io/badge/TTS-Matcha_Vocos_22kHz-ff9f43?style=for-the-badge)](#性能实测--benchmarks)
 [![VAD](https://img.shields.io/badge/VAD-Silero_+_WeSpeaker-38bdf8?style=for-the-badge)](#核心特性--highlights)
 [![Search](https://img.shields.io/badge/AI_Browser-Keenable_Pro-10b981?style=for-the-badge)](https://keenable.ai)
-[![Tests](https://img.shields.io/badge/Tests-193_Passed-22c55e?style=for-the-badge)](#项目结构--project-structure)
+[![Tests](https://img.shields.io/badge/Tests-364_Passed-22c55e?style=for-the-badge)](#项目结构--project-structure)
 [![License](https://img.shields.io/badge/License-Non--Commercial_%26_No--Competition-red?style=for-the-badge)](./LICENSE)
 
 </div>
 
 ---
 
-## v8.0.0 最新实测展示与演示视频 / Latest Showcase & Demo Video
+## v8.5.0 最新实测展示（主光球无频闪 · 记忆去重不遗忘 · 大脑 3D 神经元自动生长）
+
+<p align="center">
+  <img src="./docs/assets/releases/v8.5.0_hero_showcase.png" alt="Candy Mark XCIX v8.5.0 Hero Showcase" width="100%" />
+</p>
+
+> 📌 **[前往 v8.5.0 Release 查看完整图文说明与高清原图](https://github.com/tangs666/Jarvis-voice-Assistant/releases/tag/v8.5.0)** · 自动化测试 **`364 passed / 0 failed`** · 密钥扫描 `0` 风险
+
+| 记忆 N = 12（43 神经元 / 1,269 分支） | 记忆 N = 60（103 神经元 / 2,086 分支） |
+| :---: | :---: |
+| <img src="./docs/assets/releases/v8.5.0_neuron_12.png" alt="3D Brain Neuron Growth N=12" width="100%" /> | <img src="./docs/assets/releases/v8.5.0_neuron_60.png" alt="3D Brain Neuron Growth N=60" width="100%" /> |
+
+| 记忆 N = 150（160 神经元 / 3,120 分支） | 光纤星核 N = 150（960 光纤 / 521 突触连线） |
+| :---: | :---: |
+| <img src="./docs/assets/releases/v8.5.0_neuron_150.png" alt="3D Brain Neuron Growth N=150" width="100%" /> | <img src="./docs/assets/releases/v8.5.0_fiber_150.png" alt="3D Brain Fiber Core N=150" width="100%" /> |
+
+---
+
+## v8.0.0 桌面真机实测与演示视频 / Desktop Live Showcase & Demo Video
 
 <p align="center">
   <img src="./docs/assets/releases/v8.0.0_hero_showcase.png" alt="Candy Mark XCIX v8.0.0 Hero Showcase" width="100%" />
@@ -114,25 +132,30 @@ flowchart LR
 
 | 版本 | 代号 | 核心里程碑 | 归档 / 标签 / 图文 |
 |---|---|---|---|
-| **v8.0.0** | **Mark XCIX** | QQNT 无 UIA 子控件适配、蓝/绿发送键像素识别、三阶段安全选人、「我的手机」真机草稿→发送通过、**含演示视频** | [`v8.0.0`](./docs/releases/v8.0.0.md) |
+| **v8.5.0** | **Mark XCIX** | **无频闪主光球（去 backdrop-filter / 1280px 限幅 / 切页暂停）、记忆去重不遗忘、大脑 3D 神经元自动生长（28→160 胞体，364 Passed）** | [`v8.5.0`](./docs/releases/v8.5.0.md) |
+| v8.4.0 | Mark XCIX | 大脑 3D 双模式视觉彻底重做（光纤星核 480 光纤 × 神经元网 28 胞体/1,169 分支）、目标清空读回核验与防幻觉（359 Passed） | [`v8.4.0`](./docs/releases/v8.4.0.md) |
+| v8.3.0 | Mark XCIX | 长期记忆向量+FTS5/RRF 混合召回、本地文档档案库 `/archive`、WebGL2 3D 记忆大脑 + Bloom 召回光流、`/diag pack` 诊断包（350 Passed） | [`v8.3.0`](./docs/releases/v8.3.0.md) |
+| v8.2.0 | Mark XCIX | 抖音原生单路径与窗口名归一、QQ 托盘隐藏窗/登录窗识别与联系人切换复核、语音残片去重与播报期防自打断 | [`v8.2.0`](./docs/releases/v8.2.0.md) |
+| v8.1.0 | Full-Duplex | 全双工语音升级 Stages 0–4：流式 Partial（850ms Flush + 300ms 预卷）、6 秒 Hold 进度追问、3 态输入账本、受限预执行与持续看屏 | [`v8.1.0`](./docs/releases/v8.1.0.md) |
+| v8.0.0 | Mark XCIX | QQNT 无 UIA 子控件适配、蓝/绿发送键像素识别、三阶段安全选人、「我的手机」真机草稿→发送通过、**含演示视频** | [`v8.0.0`](./docs/releases/v8.0.0.md) |
 | v7.9.0 | Mark XCIX | 桌面抖音原生启动搜索「vivo手机」真机通过、白名单解析修复、陈旧确认防劫持、工作台↔悬浮球互斥 | [`v7.9.0`](./docs/releases/v7.9.0.md) |
 | v7.8.0 | Mark XCIX | 完整主控台回归（共享 Profile）、`<20ms` 瞬时打断、TTS 杂项/流式 `<think>` 净化、B站/抖音直连 | [`v7.8.0`](./docs/releases/v7.8.0.md) |
 | v7.7.0 | UI v2 | 资产驱动六态玻璃星云球（5,200 粒子）、真实麦克风 RMS、PyQt6/PySide6 DLL 冲突与 GBK 启动器修复 | [`v7.7.0`](./docs/releases/v7.7.0.md) |
 | v7.5.0 | Hardening | 严格 `.exe` 绝对路径启动、15s/20s 超时与被拦诊断、敏感框默认拦截、`focusd-island.exe` 共存与三套 UI 预览 | [`v7.5.0`](./docs/releases/v7.5.0.md) |
 | v7.0.0 | GUI Agent v7 | 五层解耦架构（`sensing`→`planner`→`executor`→`verifier`→`audit`）、三启动模式、硬性安全守卫 | [`v7.0.0`](./docs/releases/v7.0.0.md) |
 | v6.3.1 | Mark XCIX | 真实 Edge CDP 操控、Sky 级 WinRT 离线中文 OCR、零幻觉直连路由、多轮聊天草稿防误发 | [`v6.3.1`](./docs/releases/v6.3.1.md) |
-| v5.6.1 | Candy XCIX | 确立 **「糖果 (Candy)」** 为核心默认身份，新增根目录 `v1/`、非商禁赛协议、发布 12 个 GitHub Releases | `v5.6.1` |
-| v5.6.0 | Mark XCIX | 禁用 WebView2 缓存、中文输入法安全空格双模式、一键启动脚本、中英双语旗舰文档与展示图 | `v5.6.0` |
-| v5.5.0 | Mark XCIX | 物理空格键双模式（短按瞬时打断 / 长按 Push-to-Talk 松开即发）+ `/api/ptt/*` | `v5.5.0` |
-| v5.4.0 | Mark XCIX | Silero 神经 VAD、WeSpeaker 声纹锁定、TTS 乱码与 ASR 幻觉根治、Keenable Pro 联网修复 | `v5.4.0` |
-| v5.3.0 | Mark XCIX | 22 kHz 录音棚 Matcha-Baker + Vocos TTS、常驻低延迟 24 kHz 播放器、自适应 90 ms 语音打断 | `v5.3.0` |
-| v5.2.0 | Mark XCIX | 本地离线神经 TTS、同音词正则纠偏、回声过滤、WebGL2 ACES 电影色调映射修复 | `v5.2.0` |
-| v5.1.0 | Mark XCIX | 全双工打断续说、智能工具门控（250 ms 首字）、`🔊/🔇` 静音开关、清理 894 MB 冗余权重 | `v5.1.0` |
-| v5.0.0 | Mark XCIX | WebGL2 体积光等离子球 + 3,200 粒子 + 白龙马灵感 Brain UI + SenseVoiceSmall | `v5.0.0` |
-| v4.0.0 | Mark LXXXV | PyQt6 无边框斯塔克 HUD、Keenable v0.1.88 全栈、多模态识屏/文档、哨兵监控、ActionGuard | `v4.0.0` |
-| v3.0.0 | Foundation | 模块化异步重构（`EventBus` / `StateMachine` / `MemoryStore` / `ToolRegistry` / 防泄密扫描） | `v3.0.0` |
-| v2.0.0 | Cyan HUD | 青色科幻终端原型 | [`v2/`](./v2/) · `v2.0.0` |
-| v1.0.0 | Prototype | 最初版单文件 PyQt5 语音助手 | [`v1/`](./v1/) · [`legacy/`](./legacy/) · `v1.0.0` |
+| v5.6.1 | Candy XCIX | 确立 **「糖果 (Candy)」** 为核心默认身份，新增根目录 `v1/`、非商禁赛协议、发布 12 个 GitHub Releases | [`v5.6.1`](./docs/releases/v5.6.1.md) |
+| v5.6.0 | Mark XCIX | 禁用 WebView2 缓存、中文输入法安全空格双模式、一键启动脚本、中英双语旗舰文档与展示图 | [`v5.6.0`](./docs/releases/v5.6.0.md) |
+| v5.5.0 | Mark XCIX | 物理空格键双模式（短按瞬时打断 / 长按 Push-to-Talk 松开即发）+ `/api/ptt/*` | [`v5.5.0`](./docs/releases/v5.5.0.md) |
+| v5.4.0 | Mark XCIX | Silero 神经 VAD、WeSpeaker 声纹锁定、TTS 乱码与 ASR 幻觉根治、Keenable Pro 联网修复 | [`v5.4.0`](./docs/releases/v5.4.0.md) |
+| v5.3.0 | Mark XCIX | 22 kHz 录音棚 Matcha-Baker + Vocos TTS、常驻低延迟 24 kHz 播放器、自适应 90 ms 语音打断 | [`v5.3.0`](./docs/releases/v5.3.0.md) |
+| v5.2.0 | Mark XCIX | 本地离线神经 TTS、同音词正则纠偏、回声过滤、WebGL2 ACES 电影色调映射修复 | [`v5.2.0`](./docs/releases/v5.2.0.md) |
+| v5.1.0 | Mark XCIX | 全双工打断续说、智能工具门控（250 ms 首字）、`🔊/🔇` 静音开关、清理 894 MB 冗余权重 | [`v5.1.0`](./docs/releases/v5.1.0.md) |
+| v5.0.0 | Mark XCIX | WebGL2 体积光等离子球 + 3,200 粒子 + 白龙马灵感 Brain UI + SenseVoiceSmall | [`v5.0.0`](./docs/releases/v5.0.0.md) |
+| v4.0.0 | Mark LXXXV | PyQt6 无边框斯塔克 HUD、Keenable v0.1.88 全栈、多模态识屏/文档、哨兵监控、ActionGuard | [`v4.0.0`](./docs/releases/v4.0.0.md) |
+| v3.0.0 | Foundation | 模块化异步重构（`EventBus` / `StateMachine` / `MemoryStore` / `ToolRegistry` / 防泄密扫描） | [`v3.0.0`](./docs/releases/v3.0.0.md) |
+| v2.0.0 | Cyan HUD | 青色科幻终端原型 | [`v2/`](./v2/) · [`v2.0.0`](./docs/releases/v2.0.0.md) |
+| v1.0.0 | Prototype | 最初版单文件 PyQt5 语音助手 | [`v1/`](./v1/) · [`v1.0.0`](./docs/releases/v1.0.0.md) |
 
 > 完整更新细节请查看 [`CHANGELOG.md`](./CHANGELOG.md)。
 

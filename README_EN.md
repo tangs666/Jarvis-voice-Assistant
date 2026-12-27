@@ -11,21 +11,39 @@
 [简体中文](./README.md) | **English** | [CHANGELOG](./CHANGELOG.md)
 
 [![Identity](https://img.shields.io/badge/Core_Name-Candy_糖果-ff6b9d?style=for-the-badge)](#highlights)
-[![Version](https://img.shields.io/badge/Version-v8.0.0_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v8.5.0_Mark_XCIX-f5b041?style=for-the-badge)](./CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11+-00e5ff?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-WebGL2_GLSL_+_PyQt6-9370ff?style=for-the-badge)](#visual-showcase)
 [![ASR](https://img.shields.io/badge/ASR-SenseVoiceSmall_INT8-00ff9d?style=for-the-badge)](#benchmarks)
 [![TTS](https://img.shields.io/badge/TTS-Matcha_Vocos_22kHz-ff9f43?style=for-the-badge)](#benchmarks)
 [![VAD](https://img.shields.io/badge/VAD-Silero_+_WeSpeaker-38bdf8?style=for-the-badge)](#highlights)
 [![Search](https://img.shields.io/badge/AI_Browser-Keenable_Pro-10b981?style=for-the-badge)](https://keenable.ai)
-[![Tests](https://img.shields.io/badge/Tests-193_Passed-22c55e?style=for-the-badge)](#project-structure)
+[![Tests](https://img.shields.io/badge/Tests-364_Passed-22c55e?style=for-the-badge)](#project-structure)
 [![License](https://img.shields.io/badge/License-Non--Commercial_%26_No--Competition-red?style=for-the-badge)](./LICENSE)
 
 </div>
 
 ---
 
-## Latest v8.0.0 Showcase & Demo Video
+## Latest v8.5.0 Showcase (Flicker-Free Orb · Permanent Deduplicated Memory · Auto-Growing 3D Brain)
+
+<p align="center">
+  <img src="./docs/assets/releases/v8.5.0_hero_showcase.png" alt="Candy Mark XCIX v8.5.0 Hero Showcase" width="100%" />
+</p>
+
+> 📌 **[View v8.5.0 Release Notes & Full-Res Captures](https://github.com/tangs666/Jarvis-voice-Assistant/releases/tag/v8.5.0)** · **`364 passed / 0 failed`** · `0` secret leaks
+
+| Memory N = 12 (43 Somas / 1,269 Branches) | Memory N = 60 (103 Somas / 2,086 Branches) |
+| :---: | :---: |
+| <img src="./docs/assets/releases/v8.5.0_neuron_12.png" alt="3D Brain Neuron Growth N=12" width="100%" /> | <img src="./docs/assets/releases/v8.5.0_neuron_60.png" alt="3D Brain Neuron Growth N=60" width="100%" /> |
+
+| Memory N = 150 (160 Somas / 3,120 Branches) | Fiber Core N = 150 (960 Fibers / 521 Synapses) |
+| :---: | :---: |
+| <img src="./docs/assets/releases/v8.5.0_neuron_150.png" alt="3D Brain Neuron Growth N=150" width="100%" /> | <img src="./docs/assets/releases/v8.5.0_fiber_150.png" alt="3D Brain Fiber Core N=150" width="100%" /> |
+
+---
+
+## v8.0.0 Live Desktop Showcase & Demo Video
 
 <p align="center">
   <img src="./docs/assets/releases/v8.0.0_hero_showcase.png" alt="Candy Mark XCIX v8.0.0 Hero Showcase" width="100%" />
@@ -112,25 +130,30 @@ Every milestone is permanently preserved via Git tags and `legacy/` + `v2/` arch
 
 | Version | Codename | Highlights | Archive / Tag / Notes |
 |---|---|---|---|
-| **v8.0.0** | **Mark XCIX** | Electron QQNT zero-UIA support, blue/green Send pill detection, 3-stage contact selection, live-verified draft/send + **demo video** | [`v8.0.0`](./docs/releases/v8.0.0.md) |
+| **v8.5.0** | **Mark XCIX** | **Flicker-free WebGL2 tactical orb (no backdrop-filter / 1280px cap / auto-pause), deduplicated permanent memory, auto-growing 3D neural brain (28→160 somas, 364 Passed)** | [`v8.5.0`](./docs/releases/v8.5.0.md) |
+| v8.4.0 | Mark XCIX | Dual-mode 3D Brain overhaul (Fiber Core 480 fibers + Neuron Network 28 somas / 1,169 branches), verified targeted clear & anti-hallucination (359 Passed) | [`v8.4.0`](./docs/releases/v8.4.0.md) |
+| v8.3.0 | Mark XCIX | Vector + FTS5/RRF hybrid memory recall, local `/archive` docs, WebGL2 3D brain + Bloom recall light-flow, `/diag pack` telemetry (350 Passed) | [`v8.3.0`](./docs/releases/v8.3.0.md) |
+| v8.2.0 | Mark XCIX | Native Douyin single-path search, window query normalization, QQ tray/login-window guards, voice fragment dedup & anti-self-interrupt | [`v8.2.0`](./docs/releases/v8.2.0.md) |
+| v8.1.0 | Full-Duplex | Full-duplex upgrade Stages 0–4: streaming partial (850ms flush + 300ms pre-roll), 6s hold Q&A, 3-state input ledger, opt-in speculative exec & continuous vision | [`v8.1.0`](./docs/releases/v8.1.0.md) |
+| v8.0.0 | Mark XCIX | Electron QQNT zero-UIA support, blue/green Send pill detection, 3-stage contact selection, live-verified draft/send + **demo video** | [`v8.0.0`](./docs/releases/v8.0.0.md) |
 | v7.9.0 | Mark XCIX | Live-verified native Douyin desktop search, whitelist `Title (proc.exe)` fix, stale-confirm guard, Dashboard ↔ Orb mutual exclusion | [`v7.9.0`](./docs/releases/v7.9.0.md) |
 | v7.8.0 | Mark XCIX | Full Dashboard restoration (shared profile), `<20ms` speech interrupt, clean TTS sanitizer, deterministic Bilibili/Douyin routing | [`v7.8.0`](./docs/releases/v7.8.0.md) |
 | v7.7.0 | UI v2 | Approved asset-driven 6-state WebGL orb (5,200 particles), live mic RMS, PyQt6/PySide6 DLL & GBK launcher fixes | [`v7.7.0`](./docs/releases/v7.7.0.md) |
 | v7.5.0 | Hardening | Strict `.exe` launcher, 15s/20s timeouts, password default-deny, `focusd-island.exe` coexistence & 3 UI previews | [`v7.5.0`](./docs/releases/v7.5.0.md) |
 | v7.0.0 | GUI Agent v7 | 5-layer architecture (`sensing`→`planner`→`executor`→`verifier`→`audit`), 3 startup modes, safety guardrails | [`v7.0.0`](./docs/releases/v7.0.0.md) |
 | v6.3.1 | Mark XCIX | Real Edge CDP control, Sky-class offline WinRT OCR, zero-hallucination direct action router, safe chat drafts | [`v6.3.1`](./docs/releases/v6.3.1.md) |
-| v5.6.1 | Candy XCIX | Promoted **Candy (糖果)** to core default identity, explicit `v1/` archive, Non-Commercial & Non-Competition License, 12 GitHub Releases | `v5.6.1` |
-| v5.6.0 | Mark XCIX | No-store WebView2 middleware, IME-safe Spacebar PTT, one-click launcher, bilingual flagship docs & visuals | `v5.6.0` |
-| v5.5.0 | Mark XCIX | Physical Spacebar dual-action (short-tap interrupt / long-press PTT) + `/api/ptt/*` | `v5.5.0` |
-| v5.4.0 | Mark XCIX | Silero VAD, WeSpeaker Voiceprint Lock, TTS/ASR anti-garble overhaul, Keenable Pro search fix | `v5.4.0` |
-| v5.3.0 | Mark XCIX | 22 kHz Matcha-Baker + Vocos TTS, persistent 24 kHz low-latency AudioPlayer, 90 ms adaptive barge-in | `v5.3.0` |
-| v5.2.0 | Mark XCIX | Local neural TTS, regex hotwords, post-TTS echo guard, WebGL2 ACES filmic shader fix | `v5.2.0` |
-| v5.1.0 | Mark XCIX | Full-duplex barge-in carry-over, smart tool gating (`250 ms` TTFT), mute toggle, 894 MB cleanup | `v5.1.0` |
-| v5.0.0 | Mark XCIX | WebGL2 volumetric plasma orb + 3,200 particles + Brain UI + SenseVoiceSmall | `v5.0.0` |
-| v4.0.0 | Mark LXXXV | PyQt6 Stark HUD, full Keenable v0.1.88, vision/doc tools, Sentinel, ActionGuard | `v4.0.0` |
-| v3.0.0 | Foundation | Clean async architecture (`src/jarvis/`), SQLite FTS5, EventBus, secret scanner | `v3.0.0` |
-| v2.0.0 | Cyan HUD | Original Cyan HUD terminal prototype | [`v2/`](./v2/) · `v2.0.0` |
-| v1.0.0 | Prototype | Original single-file PyQt5 voice assistant | [`v1/`](./v1/) · [`legacy/`](./legacy/) · `v1.0.0` |
+| v5.6.1 | Candy XCIX | Promoted **Candy (糖果)** to core default identity, explicit `v1/` archive, Non-Commercial & Non-Competition License, 12 GitHub Releases | [`v5.6.1`](./docs/releases/v5.6.1.md) |
+| v5.6.0 | Mark XCIX | No-store WebView2 middleware, IME-safe Spacebar PTT, one-click launcher, bilingual flagship docs & visuals | [`v5.6.0`](./docs/releases/v5.6.0.md) |
+| v5.5.0 | Mark XCIX | Physical Spacebar dual-action (short-tap interrupt / long-press PTT) + `/api/ptt/*` | [`v5.5.0`](./docs/releases/v5.5.0.md) |
+| v5.4.0 | Mark XCIX | Silero VAD, WeSpeaker Voiceprint Lock, TTS/ASR anti-garble overhaul, Keenable Pro search fix | [`v5.4.0`](./docs/releases/v5.4.0.md) |
+| v5.3.0 | Mark XCIX | 22 kHz Matcha-Baker + Vocos TTS, persistent 24 kHz low-latency AudioPlayer, 90 ms adaptive barge-in | [`v5.3.0`](./docs/releases/v5.3.0.md) |
+| v5.2.0 | Mark XCIX | Local neural TTS, regex hotwords, post-TTS echo guard, WebGL2 ACES filmic shader fix | [`v5.2.0`](./docs/releases/v5.2.0.md) |
+| v5.1.0 | Mark XCIX | Full-duplex barge-in carry-over, smart tool gating (`250 ms` TTFT), mute toggle, 894 MB cleanup | [`v5.1.0`](./docs/releases/v5.1.0.md) |
+| v5.0.0 | Mark XCIX | WebGL2 volumetric plasma orb + 3,200 particles + Brain UI + SenseVoiceSmall | [`v5.0.0`](./docs/releases/v5.0.0.md) |
+| v4.0.0 | Mark LXXXV | PyQt6 Stark HUD, full Keenable v0.1.88, vision/doc tools, Sentinel, ActionGuard | [`v4.0.0`](./docs/releases/v4.0.0.md) |
+| v3.0.0 | Foundation | Clean async architecture (`src/jarvis/`), SQLite FTS5, EventBus, secret scanner | [`v3.0.0`](./docs/releases/v3.0.0.md) |
+| v2.0.0 | Cyan HUD | Original Cyan HUD terminal prototype | [`v2/`](./v2/) · [`v2.0.0`](./docs/releases/v2.0.0.md) |
+| v1.0.0 | Prototype | Original single-file PyQt5 voice assistant | [`v1/`](./v1/) · [`v1.0.0`](./docs/releases/v1.0.0.md) |
 
 See [`CHANGELOG.md`](./CHANGELOG.md) for full bilingual release notes.
 
