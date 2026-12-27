@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import queue
 import re
 import threading
@@ -196,6 +197,7 @@ class AudioRecorder:
         self._last_rms = 0.0
         self._last_submitted_norm = ""
         self._last_submitted_ts = 0.0
+        self._bargein_diag_log_state: dict[str, tuple[float, str]] = {}
         self._ptt_active = False
         self._ptt_frames: list[np.ndarray] = []
         self._ptt_started_stream = False
@@ -715,11 +717,11 @@ class AudioRecorder:
         if self._is_playback_echo(cleaned):
             self._probe_non_echo_streak = 0
             self._probe_last_non_echo_norm = ""
-            if self._on_log:
-                self._on_log(
-                    f"忽略回声候选: partial={cleaned[:20]} rms={rms:.4f} thr={dynamic_thr:.4f} ref={self._playback_ref_summary()}",
-                    "INFO",
-                )
+            self._emit_bargein_diag_log(
+                "echo_candidate",
+                f"忽略回声候选: partial={cleaned[:20]} rms={rms:.4f} thr={dynamic_thr:.4f} ref={self._playback_ref_summary()}",
+                cleaned,
+            )
             return None
 
         # Confirm barge-in requires ALL THREE: energy above threshold + non-echo + non-single-char.
@@ -727,11 +729,11 @@ class AudioRecorder:
         if not energy_ok:
             self._probe_non_echo_streak = 0
             self._probe_last_non_echo_norm = ""
-            if self._on_log:
-                self._on_log(
-                    f"播报期能量未过阈（不打断）: partial={cleaned[:20]} rms={rms:.4f} thr={dynamic_thr:.4f} ref={self._playback_ref_summary()}",
-                    "INFO",
-                )
+            self._emit_bargein_diag_log(
+                "energy_below_thr",
+                f"播报期能量未过阈（不打断）: partial={cleaned[:20]} rms={rms:.4f} thr={dynamic_thr:.4f} ref={self._playback_ref_summary()}",
+                cleaned,
+            )
             return None
 
         if self._probe_last_non_echo_norm and (
@@ -753,6 +755,26 @@ class AudioRecorder:
                 )
             return "voice_barge_in"
         return None
+
+    def _emit_bargein_diag_log(self, kind: str, msg: str, partial_text: str) -> None:
+        """Throttle noisy per-frame playback echo / low-energy partial diagnostic logs (>=2s & non-similar)."""
+        if not self._on_log:
+            return
+        now = time.monotonic()
+        norm = _normalize_echo_text(partial_text)
+        last_ts, last_norm = self._bargein_diag_log_state.get(kind, (0.0, ""))
+        if last_ts > 0.0:
+            if (now - last_ts) < 2.0:
+                return
+            if norm == last_norm:
+                return
+            if last_norm and norm:
+                if norm.startswith(last_norm) or last_norm.startswith(norm):
+                    return
+                if difflib.SequenceMatcher(None, norm, last_norm).ratio() >= 0.75:
+                    return
+        self._bargein_diag_log_state[kind] = (now, norm)
+        self._on_log(msg, "INFO")
 
     def _finish_task_speech(self) -> None:
         if self._task_speech_active:

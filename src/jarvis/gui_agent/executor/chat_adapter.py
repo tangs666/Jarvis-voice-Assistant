@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import difflib
+import inspect
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -32,9 +34,12 @@ from jarvis.os_control.desktop import (
     _win32_snapshot_clipboard_formats,
 )
 from jarvis.os_control.sky_context import (
+    _crop_input_box_band,
+    capture_window_image,
     find_chat_search_box_ocr,
     find_sidebar_contact_ocr,
     inspect_chat_window,
+    ocr_pil_image,
     save_input_box_crop,
     verify_input_box_contains,
 )
@@ -989,27 +994,279 @@ class ChatAdapter:
             data={"app": spec.label, "contact": target, "text": sent_text, "sent": True},
         )
 
+    async def _read_composer_text(
+        self,
+        hwnd: int,
+        input_xy: tuple[int, int] | None = None,
+        *,
+        token: CancellationToken | None = None,
+    ) -> tuple[bool, str]:
+        """Read back current chat composer text via UIA -> sentinel clipboard copy -> OCR fallback."""
+        # Pathway A: UIA ValuePattern (non-password)
+        uia_val = self._read_focused_edit_value()
+        if uia_val is not None:
+            return True, str(uia_val)
+
+        # Pathway B: Temporary clipboard copy with unique sentinel (restores original clipboard)
+        sentinel = f"__JARVIS_CLEAR_CHK_{uuid.uuid4().hex}__"
+        prev_clip = _win32_get_clipboard()
+        prev_formats = _win32_snapshot_clipboard_formats() if prev_clip is None else []
+        clip_touched = False
+        try:
+            if _win32_set_clipboard(sentinel):
+                clip_touched = True
+                self.desktop.send_hotkey("ctrl+a")
+                await cancellable_sleep(0.08, token=token)
+                self.desktop.send_hotkey("ctrl+c")
+                await cancellable_sleep(0.15, token=token)
+                copied = _win32_get_clipboard()
+                if copied is not None and copied != sentinel:
+                    return True, str(copied)
+        except Exception:
+            pass
+        finally:
+            if clip_touched:
+                if prev_clip is not None:
+                    _win32_set_clipboard(prev_clip)
+                elif prev_formats:
+                    _win32_restore_clipboard_formats(prev_formats)
+
+        # Pathway C: OCR input-box band (normal + inverted), filtering button/placeholder labels
+        if input_xy is not None:
+            try:
+                from PIL import ImageOps
+
+                win_img, rect, scale = await asyncio.to_thread(capture_window_image, hwnd)
+                if win_img is not None and rect != (0, 0, 0, 0):
+                    crop = _crop_input_box_band(win_img, rect, scale, input_xy)
+                    if crop is not None:
+                        lines_a = await asyncio.to_thread(ocr_pil_image, crop, 2.0)
+                        lines_b = await asyncio.to_thread(
+                            ocr_pil_image,
+                            ImageOps.invert(crop.convert("RGB")),
+                            2.0,
+                        )
+                        placeholders = (
+                            "发送",
+                            "输入消息",
+                            "输入文字",
+                            "说点什么",
+                            "按enter发送",
+                            "enter发送",
+                            "send",
+                        )
+                        kept: list[str] = []
+                        seen_txt: set[str] = set()
+                        for ln in list(lines_a or []) + list(lines_b or []):
+                            txt = str(getattr(ln, "text", "") or "").strip()
+                            if not txt:
+                                continue
+                            low = txt.lower().replace(" ", "")
+                            if any(low == ph or low in ph for ph in placeholders):
+                                continue
+                            if txt not in seen_txt:
+                                seen_txt.add(txt)
+                                kept.append(txt)
+                        if not kept:
+                            return True, ""
+                        return True, " ".join(kept)
+            except Exception:
+                return False, ""
+        return False, ""
+
     async def clear_and_retype(self, new_text: str = "", *, token: CancellationToken | None = None) -> StepExecutionResult:
-        """Clear the active chat input box ONLY when the chat window is verified foreground."""
+        """Clear the active chat input box ONLY when the chat window is verified foreground, with read-back verification."""
         draft = self.active_draft
+        win_hwnd = 0
+        input_xy: tuple[int, int] | None = None
+        spec_label = "聊天软件"
+
         if draft is not None and not draft.is_expired():
             spec = normalize_chat_app(draft.app)
+            spec_label = spec.label
             win, err = await self._ensure_focused(spec, token=token)
             if win is None:
                 return StepExecutionResult(ok=False, action="chat_clear", error=f"无法切换到{spec.label}窗口，已取消清空避免误删其他内容：{err}")
-            if draft.input_xy is not None:
-                self.desktop.mouse_action("click", x=draft.input_xy[0], y=draft.input_xy[1])
+            win_hwnd = int(getattr(win, "hwnd", 0) or draft.hwnd or 0)
+            input_xy = draft.input_xy
+            if input_xy is not None:
+                self.desktop.mouse_action("click", x=int(input_xy[0]), y=int(input_xy[1]))
                 await cancellable_sleep(0.15, token=token)
         else:
-            # No active draft -> refuse to send Ctrl+A + Backspace unless foreground IS a chat app!
+            # No active draft -> refuse to send ANY hotkeys unless foreground IS a chat app!
             active = self.sensor.get_active_window_meta()
             if not is_chat_app_window(active.title, active.process):
                 return StepExecutionResult(ok=False, action="chat_clear", error="当前前台不是聊天软件窗口，已拒绝执行清空")
+            win_hwnd = int(getattr(active, "hwnd", 0) or 0)
+            spec_label = normalize_chat_app(active.title or active.process).label
 
+        # Password / sensitive input protection before any deletion
+        if hasattr(self.sensor, "check_sensitive_input_context"):
+            in_res = self.sensor.check_sensitive_input_context()
+            if isinstance(in_res, tuple) and len(in_res) == 2 and bool(in_res[0]):
+                return StepExecutionResult(
+                    ok=False,
+                    action="chat_clear",
+                    sensitive_blocked=True,
+                    error=str(in_res[1]) or "检测到敏感输入区域，已拒绝清空",
+                )
+
+        is_real = self._is_real_hwnd(win_hwnd)
+
+        def _focus_input_once() -> tuple[bool, str]:
+            if input_xy is not None:
+                self.desktop.mouse_action("click", x=int(input_xy[0]), y=int(input_xy[1]))
+            return self._verify_composer_focused(win_hwnd)
+
+        if is_real:
+            # Locate composer coordinates when missing
+            if input_xy is None:
+                try:
+                    input_xy = self._find_input_via_uia(win_hwnd)
+                except Exception:
+                    input_xy = None
+            if input_xy is None:
+                try:
+                    ctx = await asyncio.to_thread(inspect_chat_window, win_hwnd, spec_label)
+                    input_xy = getattr(ctx, "input_box_xy", None)
+                except Exception:
+                    input_xy = None
+
+            if input_xy is not None:
+                self.desktop.mouse_action("click", x=int(input_xy[0]), y=int(input_xy[1]))
+                await cancellable_sleep(0.15, token=token)
+
+            ok_cf, cf_err = self._verify_composer_focused(win_hwnd)
+            if not ok_cf and "顶部搜索栏" in (cf_err or ""):
+                # Retry focus using UIA or lower-half composer fallback once
+                retry_xy = None
+                try:
+                    retry_xy = self._find_input_via_uia(win_hwnd)
+                except Exception:
+                    retry_xy = None
+                if retry_xy is None:
+                    try:
+                        from ctypes import wintypes
+
+                        rect = wintypes.RECT()
+                        if ctypes.windll.user32.GetWindowRect(int(win_hwnd), ctypes.byref(rect)):
+                            w_w = max(1, int(rect.right - rect.left))
+                            w_h = max(1, int(rect.bottom - rect.top))
+                            retry_xy = (int(rect.left + w_w * 0.55), int(rect.top + w_h * 0.84))
+                    except Exception:
+                        retry_xy = None
+                if retry_xy is not None:
+                    input_xy = retry_xy
+                    self.desktop.mouse_action("click", x=int(input_xy[0]), y=int(input_xy[1]))
+                    await cancellable_sleep(0.15, token=token)
+                    ok_cf, cf_err = self._verify_composer_focused(win_hwnd)
+                if not ok_cf:
+                    return StepExecutionResult(
+                        ok=False,
+                        action="chat_clear",
+                        method_used="composer_focus_guard",
+                        summary="清空已取消",
+                        error="焦点不在聊天输入框内（可能在顶部搜索栏），已取消清空以防误删搜索词",
+                        data={"cleared": False, "verified": False, "no_retry": True},
+                    )
+            elif not ok_cf:
+                return StepExecutionResult(
+                    ok=False,
+                    action="chat_clear",
+                    method_used="composer_focus_guard",
+                    summary="清空已取消",
+                    error=cf_err or "焦点不在聊天输入框内，已取消清空",
+                    data={"cleared": False, "verified": False, "no_retry": True},
+                )
+
+        # Round 1: single-positional-arg send_hotkey("ctrl+a") + send_hotkey("backspace") (compat with mock tests!)
         self.desktop.send_hotkey("ctrl+a")
-        await cancellable_sleep(0.08, token=token)
+        await cancellable_sleep(0.15, token=token)
         self.desktop.send_hotkey("backspace")
-        await cancellable_sleep(0.1, token=token)
+        await cancellable_sleep(0.2, token=token)
+
+        async def _check_remaining() -> tuple[bool, str]:
+            res_read = self._read_composer_text(win_hwnd, input_xy, token=token)
+            if inspect.isawaitable(res_read):
+                return await res_read
+            return res_read
+
+        cleared_verified = False
+        clear_method = "hotkey_clear"
+        can_read = False
+        remaining = ""
+
+        if not is_real:
+            cleared_verified = True
+            clear_method = "hotkey_clear"
+        else:
+            can_read, remaining = await _check_remaining()
+            if can_read and remaining.strip() == "":
+                cleared_verified = True
+                clear_method = "verified_hotkey_clear"
+            else:
+                # Round 2: re-focus + Ctrl+A + double Backspace (spaced) + Delete
+                if input_xy is not None:
+                    self.desktop.mouse_action("click", x=int(input_xy[0]), y=int(input_xy[1]))
+                    await cancellable_sleep(0.15, token=token)
+                ok_cf2, _ = self._verify_composer_focused(win_hwnd)
+                if ok_cf2:
+                    self.desktop.send_hotkey("ctrl+a")
+                    await cancellable_sleep(0.15, token=token)
+                    self.desktop.send_hotkey("backspace")
+                    await cancellable_sleep(0.15, token=token)
+                    self.desktop.send_hotkey("backspace")
+                    await cancellable_sleep(0.15, token=token)
+                    self.desktop.send_hotkey("delete")
+                    await cancellable_sleep(0.2, token=token)
+                    can_read, remaining = await _check_remaining()
+                    if can_read and remaining.strip() == "":
+                        cleared_verified = True
+                        clear_method = "verified_hotkey_clear_r2"
+
+                # Round 3: Ctrl+X cut fallback (restores user clipboard) + Backspace
+                if not cleared_verified and ok_cf2:
+                    prev_cut_clip = _win32_get_clipboard()
+                    prev_cut_formats = _win32_snapshot_clipboard_formats() if prev_cut_clip is None else []
+                    try:
+                        self.desktop.send_hotkey("ctrl+a")
+                        await cancellable_sleep(0.12, token=token)
+                        self.desktop.send_hotkey("ctrl+x")
+                        await cancellable_sleep(0.2, token=token)
+                    finally:
+                        if prev_cut_clip is not None:
+                            _win32_set_clipboard(prev_cut_clip)
+                        elif prev_cut_formats:
+                            _win32_restore_clipboard_formats(prev_cut_formats)
+                    self.desktop.send_hotkey("backspace")
+                    await cancellable_sleep(0.15, token=token)
+                    can_read, remaining = await _check_remaining()
+                    if can_read and remaining.strip() == "":
+                        cleared_verified = True
+                        clear_method = "verified_cut_clear_r3"
+
+        if not cleared_verified:
+            if can_read and remaining.strip():
+                rem_clean = remaining.strip()
+                return StepExecutionResult(
+                    ok=False,
+                    action="chat_clear",
+                    method_used="verified_clear_failed",
+                    summary="清空未成功",
+                    error=(
+                        f"试了3次还没删掉，输入框里还剩「{rem_clean[:12]}」，"
+                        "我没有点发送，请你手动按一下 Delete 或重新选中后重试"
+                    ),
+                    data={"cleared": False, "verified": False, "no_retry": True, "remaining": rem_clean[:40]},
+                )
+            return StepExecutionResult(
+                ok=False,
+                action="chat_clear",
+                method_used="verified_clear_unconfirmed",
+                summary="清空结果未确认",
+                error="已经发送清空按键，但没能读回输入框确认结果，我不敢保证删干净了，请你瞄一眼输入框",
+                data={"cleared": False, "verified": False, "no_retry": True},
+            )
 
         replacement = (new_text or "").strip()
         if not replacement:
@@ -1019,9 +1276,9 @@ class ChatAdapter:
             return StepExecutionResult(
                 ok=True,
                 action="chat_clear",
-                method_used="hotkey_clear",
+                method_used=clear_method,
                 summary="输入框已清空",
-                data={"cleared": True, "text": ""},
+                data={"cleared": True, "verified": True, "text": ""},
             )
 
         if hasattr(self.sensor, "check_sensitive_input_context"):
@@ -1036,7 +1293,9 @@ class ChatAdapter:
 
         prev_clip = _win32_get_clipboard()
         prev_formats = _win32_snapshot_clipboard_formats() if prev_clip is None else []
+        clip_modified = False
         try:
+            clip_modified = True
             if not _win32_set_clipboard(replacement):
                 return StepExecutionResult(ok=False, action="chat_clear", error="写入剪贴板失败")
             self.desktop.send_hotkey("ctrl+v")

@@ -24,7 +24,7 @@ from jarvis.core.diag_pack import build_diagnostics_zip
 from jarvis.core.events import EventBus, EventType
 from jarvis.core.latency import LatencyLedger
 from jarvis.core.state import JarvisState, StateMachine
-from jarvis.gui_agent.planner import is_gui_agent_intent
+from jarvis.gui_agent.planner import is_clear_correction, is_gui_agent_intent, match_targeted_chat_clear
 from jarvis.gui_agent.task_manager import GUITaskManager, format_pause_reason, is_confirm_whitelist_utterance
 from jarvis.llm.base import LLMProvider, ToolCallRequest
 from jarvis.llm.factory import create_llm_provider
@@ -114,7 +114,10 @@ _FAKE_ACTION_CLAIM_RE = re.compile(
     r"正在(?:为|帮)?[你您]?打开|成功启动|已成功(?:打开|启动|输入|发送)|"
     r"(?:应该)?已经(?:打开|启动|切换)|"
     r"正在切换到.{0,12}窗口|"
-    r"已(?:为[你您]|帮[你您])?(?:打开|输入|填入|写好|发送|启动))"
+    r"已(?:为[你您]|帮[你您])?(?:打开|输入|填入|写好|发送|启动)|"
+    r"已(?:经)?(?:完全)?清空|已完成清空|完成清空操作|"
+    r"已(?:经)?(?:直接)?(?:清除|删除|删掉)(?:了|掉)?(?:当前|聊天框|输入框|文字|内容)?|"
+    r"输入框(?:已|已经)(?:清空|空了)|已经被删除|内容已删除)"
 )
 
 
@@ -832,7 +835,13 @@ class JarvisOrchestrator:
                     is_real_desktop
                     and self._pending_chat is None
                     and not is_legacy_mock_llm
-                    and (is_fast_gui or is_ctrl_gui or is_gui_agent_intent(user_text))
+                    and (
+                        is_fast_gui
+                        or is_ctrl_gui
+                        or is_gui_agent_intent(user_text)
+                        or match_targeted_chat_clear(user_text)
+                        or is_clear_correction(user_text)
+                    )
                 )
             ):
                 reply = await self.gui_agent.handle_user_input(user_text, token=token)
@@ -1252,7 +1261,11 @@ class JarvisOrchestrator:
     def _build_system_prompt(self, *, recalled_facts: list[str] | None = None, include_react: bool = False) -> str:
         base = self.custom_role_prompt or get_persona(self.config.persona).system_prompt
         now = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M (%Z)")
-        parts = [base, f"当前本地时间：{now}。"]
+        parts = [
+            base,
+            f"当前本地时间：{now}。",
+            "重要纪律：当你当前没有收到电脑操作工具的执行成功结果时，绝对禁止声称自己已经删除、清空、点击、输入或发送了任何东西，也不要假装说“请稍候我执行”。若用户反馈操作未生效，只能简短回应交由系统重新执行，严禁编造执行结果。",
+        ]
         if recalled_facts:
             parts.append("关于用户的长期记忆：\n" + "\n".join(f"- {f}" for f in recalled_facts))
         if include_react:
@@ -1489,7 +1502,8 @@ class JarvisOrchestrator:
             return reply, collected_sources
 
         # Fast-path for casual conversation: skip all tool schemas and stream TTS from token #1!
-        if not use_tools_for_turn:
+        is_clear_or_corr = match_targeted_chat_clear(user_text) or is_clear_correction(user_text)
+        if not use_tools_for_turn and not is_clear_or_corr:
             self.state_machine.transition(JarvisState.THINKING, "极速思考中...", turn_id=tid)
             final_text = await self._stream_llm_with_tts(
                 messages,
@@ -1508,7 +1522,7 @@ class JarvisOrchestrator:
         final_text = ""
         executed_any_tool = False
         hallucination_retried = False
-        is_ctrl = is_direct_control_intent(user_text)
+        is_ctrl = is_direct_control_intent(user_text) or is_clear_or_corr
 
         for round_idx in range(max_rounds):
             token.raise_if_cancelled()

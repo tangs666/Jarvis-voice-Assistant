@@ -63,7 +63,51 @@ def _norm_cmd_text(text: str) -> str:
 
 def match_clear_cmd(text: str) -> bool:
     t = _norm_cmd_text(text)
+    if t in ("删去", "删丢", "删净"):
+        return True
     return bool(t and len(t) <= 24 and _PURE_CLEAR_CMD_RE.match(t))
+
+
+_TARGETED_CLEAR_EXCLUDE_RE = re.compile(
+    r"(?:改成|换成|重新输入|重新填|然后输入|再输入|并发|发送给|顺便发|"
+    r"文件|文件夹|文档|桌面|回收站|好友|群成员|聊天记录|历史记录|消息记录|软件|程序|账号|QQ号|微信好友|联系人|照片|图片|视频|代码|脚本|"
+    r"别删|别清|不要删|不要清|不用删|没让你删)",
+    re.IGNORECASE,
+)
+_TARGETED_CLEAR_VERB_RE = re.compile(
+    r"(?:清空|清掉|清除|清光|清干净|删掉|删除|删了|删一下|删去|删丢|删没|去掉|弄掉|擦掉|抹掉|消掉|不要了|别要了|全删)"
+)
+_TARGETED_CLEAR_TARGET_RE = re.compile(
+    r"(?:当前聊天框|这个聊天框|现在这.{0,6}聊天框|当前窗口|这个窗口|聊天框|输入框|对话框|"
+    r"框里的(?:字|文字|内容)|里面的(?:字|文字|内容)|刚输入的|刚打的|框里的字|上面的字|这段文字|那串字)"
+)
+_CLEAR_CORRECTION_EXCLUDE_RE = re.compile(r"(?:文件|文件夹|网页|代码|游戏|别删|别清|不要删|不要清|没让你删)")
+_CLEAR_CORRECTION_RE = re.compile(
+    r"(?:没(?:有)?(?:清空|清掉|删掉|删除|删干净)|"
+    r"只(?:是)?选中|光选中|还是选中|选中(?:了)?(?:却|但)?(?:没|没有)(?:删|清)|"
+    r"怎么(?:还)?没(?:删掉|删除|清空)|还(?:留着|在里面|在框里)|"
+    r"再删(?:一?次)?|重新删|再清(?:一?次)?|重新清)"
+)
+
+
+def match_targeted_chat_clear(text: str) -> bool:
+    """Match explicit requests to clear/delete text inside a chat/current input box."""
+    t = _norm_cmd_text(text)
+    if not (2 <= len(t) <= 32):
+        return False
+    if _TARGETED_CLEAR_EXCLUDE_RE.search(t):
+        return False
+    return bool(_TARGETED_CLEAR_VERB_RE.search(t) and _TARGETED_CLEAR_TARGET_RE.search(t))
+
+
+def is_clear_correction(text: str) -> bool:
+    """Match user corrections reporting that the previous chat clear failed or only selected text."""
+    t = _norm_cmd_text(text)
+    if not (2 <= len(t) <= 36):
+        return False
+    if _CLEAR_CORRECTION_EXCLUDE_RE.search(t):
+        return False
+    return bool(_CLEAR_CORRECTION_RE.search(t))
 
 
 def match_cancel_cmd(text: str) -> bool:
@@ -456,6 +500,8 @@ def is_gui_agent_intent(text: str) -> bool:
     t = (text or "").strip()
     if not t or t.startswith("/"):
         return False
+    if match_targeted_chat_clear(t):
+        return True
     norm = _normalize_goal_text(t)
     return bool(
         _native_video_search_intent(t) is not None
@@ -658,6 +704,10 @@ class ActionPlanner:
             return None
         norm_raw = _normalize_goal_text(raw)
         browser_mode = "managed" if _MANAGED_BROWSER_RE.search(raw) else self.default_browser_mode
+
+        # Explicit targeted chat input-box clear (e.g. "QQ当前聊天框的内容删去")
+        if match_targeted_chat_clear(raw):
+            return self._build_fast_plan(raw, [GUIAction(action=ActionType.CHAT_CLEAR, text="")], browser_mode)
 
         # Pending draft follow-up commands
         if has_active_draft:
@@ -926,6 +976,7 @@ class ActionPlanner:
             "type(text,method), hotkey(keys), scroll(direction,amount), wait(until,value,timeout_s), "
             "clipboard(operation,text), screenshot(path), speak(text), ask_user(question,options)。\n"
             "安全铁律：发消息只能规划 chat_draft（填完停住），禁止直接规划 chat_send！\n"
+            "清空铁律：chat_clear 专门用于清空/删掉/删除/删去聊天输入框里已有的内容（text 必须为空）；chat_draft 仅用于填入用户给出的具体新文字（text 绝不能为空字符串）。凡用户要求清空/删掉/删除/删去/清除聊天框内容，一律输出 chat_clear，严禁输出 chat_draft。\n"
             "硬规则：\n"
             "1. 抖音/快手搜索未明说“网页版/浏览器/edge/chrome”时，一律只规划单步原生 open_url（meta.prefer_native=true），禁止追加 browser_read_top 或任何浏览器步骤！\n"
             "2. 在当前聊天框发消息时，只规划单步 chat_draft(app, contact=\"\", text)，不要先规划 focus_window；窗口名/应用名禁止照抄屏幕摘要里的「标题(进程名)」格式（例如写 qq，不要写 QQ(QQ.exe)）。\n"

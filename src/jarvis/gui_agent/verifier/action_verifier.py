@@ -114,7 +114,7 @@ class ActionVerifier:
                         observed_summary=obs_summary,
                     )
                 no_retry = bool(result.data.get("no_retry")) or any(
-                    k in (result.error or "") for k in ("收在托盘里", "停在登录窗口", "会话没切换过去")
+                    k in (result.error or "") for k in ("收在托盘里", "停在登录窗口", "会话没切换过去", "消息内容不能为空")
                 )
                 return VerificationResult(
                     passed=False,
@@ -136,6 +136,26 @@ class ActionVerifier:
                 reason="文字已填好未发送（已校验）",
                 observed_summary=obs_summary,
                 metrics={"verified": True},
+            )
+
+        if action.action == ActionType.CHAT_CLEAR and not (action.text or "").strip():
+            if (
+                not result.ok
+                or result.data.get("cleared") is False
+                or result.data.get("verified") is False
+            ):
+                return VerificationResult(
+                    passed=False,
+                    reason=result.error or result.summary or "未确认输入框已清空",
+                    should_retry=False if result.data.get("no_retry") else can_retry,
+                    observed_summary=obs_summary,
+                    metrics=dict(result.data),
+                )
+            return VerificationResult(
+                passed=True,
+                reason=result.summary or "输入框已清空",
+                observed_summary=obs_summary,
+                metrics=dict(result.data),
             )
 
         if result.needs_confirm:

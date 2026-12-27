@@ -32,9 +32,11 @@ from jarvis.gui_agent.planner import (
     ActionPlanner,
     _PURE_CANCEL_CMD_RE,
     _PURE_CLEAR_CMD_RE,
+    is_clear_correction,
     match_cancel_cmd,
     match_clear_cmd,
     match_explicit_cancel_cmd,
+    match_targeted_chat_clear,
 )
 from jarvis.gui_agent.safety import (
     AppWhitelistGuard,
@@ -81,6 +83,7 @@ def is_confirm_whitelist_utterance(text: str) -> bool:
         _CONFIRM_YES_RE.match(t)
         or match_cancel_cmd(t)
         or match_clear_cmd(t)
+        or match_targeted_chat_clear(t)
         or _READ_DRAFT_RE.match(t)
     )
 
@@ -494,6 +497,7 @@ class GUITaskManager:
             _CONFIRM_YES_RE.match(t)
             or match_cancel_cmd(t)
             or match_clear_cmd(t)
+            or match_targeted_chat_clear(t)
             or _READ_DRAFT_RE.match(t)
             or _INTERRUPT_MODIFY_RE.search(t)
         )
@@ -704,6 +708,31 @@ class GUITaskManager:
                     self._correction_seq += 1
                 self.pause("已暂停")
                 return "已暂停，请说后续指示。"
+            if (match_targeted_chat_clear(cleaned) or is_clear_correction(cleaned)) and not match_clear_cmd(cleaned):
+                self.visual_stream.invalidate("voice_cancel_or_clear")
+                ok_undo, undo_errs = self.speculative.undo_recent(reason=cleaned)
+                if not ok_undo and self._speak_fn is not None:
+                    self.narrator.announce_error(undo_errs[0])
+                with self._state_lock:
+                    self._paused_steps = list(self._remaining_steps)
+                    self._paused_goal = self._active_task.goal if self._active_task else ""
+                    self._pending_correction = None
+                    self._correction_seq += 1
+                    tok = self._active_token
+                if tok is not None:
+                    tok.cancel("已暂停")
+                self.pause("已暂停")
+                r = await self.executor.execute(GUIAction(action=ActionType.CHAT_CLEAR, text=""))
+                self._pending_confirm_action = None
+                self._pending_confirm_app = ""
+                self._pending_overlay_hide = None
+                self._pending_confirm_remaining_steps = []
+                self._pending_confirm_record = None
+                self._pending_confirm_browser_mode = "daily"
+                self.chat.active_draft = None
+                if r.ok:
+                    return f"已暂停，{r.summary or '输入框已清空'}"
+                return f"已暂停，清空未成功：{r.error or '未能清空输入框'}"
             if match_clear_cmd(cleaned) or match_explicit_cancel_cmd(cleaned):
                 self.visual_stream.invalidate("voice_cancel_or_clear")
                 ok_undo, undo_errs = self.speculative.undo_recent(reason=cleaned)
@@ -822,7 +851,7 @@ class GUITaskManager:
                     self.narrator.announce_high_risk_confirm(r.confirm_prompt)
                     return r.confirm_prompt
                 return r.error or "当前没有待确认内容。"
-            if match_clear_cmd(cleaned):
+            if match_clear_cmd(cleaned) or match_targeted_chat_clear(cleaned) or is_clear_correction(cleaned):
                 r = await self.executor.execute(GUIAction(action=ActionType.CHAT_CLEAR, text=""))
                 self._pending_confirm_action = None
                 self._pending_confirm_app = ""
@@ -857,7 +886,15 @@ class GUITaskManager:
                 if self.chat.active_draft is not None and not self.chat.active_draft.is_expired():
                     return await self._execute_single_confirmed(GUIAction(action=ActionType.CHAT_SEND), token=token)
 
-        # 3b. No draft / no pending confirm: explicit clear/cancel clarification
+        # 3b. No draft / no pending confirm: targeted chat clear or clear correction executes CHAT_CLEAR directly
+        if match_targeted_chat_clear(cleaned) or is_clear_correction(cleaned):
+            r = await self.executor.execute(GUIAction(action=ActionType.CHAT_CLEAR, text=""))
+            if r.ok:
+                self.chat.active_draft = None
+                return r.summary or "输入框已清空"
+            return r.error or "清空未成功，没有动发送"
+
+        # Pure short clear/cancel clarification
         if match_clear_cmd(cleaned):
             return "现在没有正在填写的内容，你想删哪里或删什么？"
         if match_explicit_cancel_cmd(cleaned):
