@@ -1,16 +1,18 @@
-"""Long-term SQLite memory tools for the agent."""
+"""Long-term SQLite memory and local archive tools for the agent."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from jarvis.core.cancellation import CancellationToken
+from jarvis.memory.archive import build_archive_answer_snippets
 from jarvis.memory.store import MemoryStore
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 
 def register_memory_tools(registry: ToolRegistry, store: MemoryStore) -> None:
-    """Register persistent memory tools backed by SQLite FTS5."""
+    """Register persistent memory and local archive tools backed by SQLite FTS5."""
 
     async def _remember_fact(args: dict[str, Any], __: CancellationToken | None) -> ToolResult:
         content = str(args.get("content", "")).strip()
@@ -32,6 +34,20 @@ def register_memory_tools(registry: ToolRegistry, store: MemoryStore) -> None:
             return ToolResult(name="recall_memory", ok=True, summary="未检索到相关长期记忆。")
         lines = [f"- [#{f.id}/{f.category}] {f.content}" for f in facts]
         return ToolResult(name="recall_memory", ok=True, summary="\n".join(lines))
+
+    async def _search_archive(args: dict[str, Any], __: CancellationToken | None) -> ToolResult:
+        query = str(args.get("query", "")).strip()
+        if not query:
+            return ToolResult(name="search_archive", ok=False, summary="检索词不能为空。")
+        limit = max(1, min(int(args.get("limit", 5) or 5), 15))
+        results = await asyncio.to_thread(store.search_archive_chunks, query, limit=limit)
+        if not results:
+            return ToolResult(name="search_archive", ok=True, summary="未在档案库中检索到相关内容。")
+        return ToolResult(
+            name="search_archive",
+            ok=True,
+            summary=build_archive_answer_snippets(results),
+        )
 
     registry.register(
         ToolSpec(
@@ -61,5 +77,20 @@ def register_memory_tools(registry: ToolRegistry, store: MemoryStore) -> None:
                 "required": ["query"],
             },
             handler=_recall_memory,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="search_archive",
+            description="检索用户本地导入的档案/笔记资料库，返回带来源标题和片段号的原文片段，回答时须标注来源。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "要检索的内容"},
+                    "limit": {"type": "integer", "description": "最多返回条数，默认5"},
+                },
+                "required": ["query"],
+            },
+            handler=_search_archive,
         )
     )

@@ -82,6 +82,7 @@ class MemoryStore:
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._fts_enabled = False
+        self._doc_fts_enabled = False
         self.embed_enabled = bool(embed_enabled)
         self._embedder: Any | None = embedder
         self._embed_base_url = (embed_base_url or "").strip()
@@ -194,6 +195,62 @@ class MemoryStore:
                 self._fts_enabled = True
             except sqlite3.OperationalError:
                 self._fts_enabled = False
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS documents (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    content_hash TEXT NOT NULL UNIQUE,
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS doc_chunks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    doc_id INTEGER NOT NULL,
+                    chunk_index INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    FOREIGN KEY (doc_id) REFERENCES documents(id) ON DELETE CASCADE
+                )
+                """
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_doc_chunks_doc_id ON doc_chunks(doc_id, chunk_index)"
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chunk_embeddings (
+                    chunk_id INTEGER PRIMARY KEY,
+                    model TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    vec BLOB NOT NULL,
+                    updated_at REAL NOT NULL,
+                    FOREIGN KEY (chunk_id) REFERENCES doc_chunks(id) ON DELETE CASCADE
+                )
+                """
+            )
+            try:
+                cur.execute(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(
+                        content,
+                        content='doc_chunks',
+                        content_rowid='id',
+                        tokenize='unicode61'
+                    )
+                    """
+                )
+                self._doc_fts_enabled = True
+            except sqlite3.OperationalError:
+                self._doc_fts_enabled = False
             self._conn.commit()
 
     def close(self) -> None:
@@ -632,6 +689,370 @@ class MemoryStore:
             self._conn.execute("DELETE FROM facts WHERE id = ?", (fact_id,))
             self._conn.commit()
             return True
+
+    # ---------- Local Intelligence Archive (Documents & Chunks) ----------
+    def add_document(
+        self,
+        path: str,
+        title: str,
+        kind: str,
+        content_hash: str,
+        size_bytes: int = 0,
+    ) -> tuple[int, bool]:
+        """Insert a document if content_hash is new. Returns (doc_id, created)."""
+        now = time.time()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT id FROM documents WHERE content_hash = ?",
+                (content_hash,),
+            ).fetchone()
+            if existing is not None:
+                return int(existing["id"]), False
+            try:
+                cur = self._conn.execute(
+                    """
+                    INSERT INTO documents (path, title, kind, content_hash, size_bytes, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (str(path), str(title), str(kind), str(content_hash), int(size_bytes), now, now),
+                )
+                self._conn.commit()
+                return int(cur.lastrowid or 0), True
+            except sqlite3.IntegrityError:
+                existing = self._conn.execute(
+                    "SELECT id FROM documents WHERE content_hash = ?",
+                    (content_hash,),
+                ).fetchone()
+                return (int(existing["id"]), False) if existing is not None else (-1, False)
+
+    def add_doc_chunk(
+        self,
+        doc_id: int,
+        chunk_index: int,
+        content: str,
+        created_at: float | None = None,
+    ) -> int:
+        now = float(created_at) if created_at is not None else time.time()
+        text = str(content or "")
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO doc_chunks (doc_id, chunk_index, content, created_at) VALUES (?, ?, ?, ?)",
+                (int(doc_id), int(chunk_index), text, now),
+            )
+            chunk_id = int(cur.lastrowid or 0)
+            if self._doc_fts_enabled:
+                self._conn.execute(
+                    "INSERT INTO doc_chunks_fts (rowid, content) VALUES (?, ?)",
+                    (chunk_id, text),
+                )
+            self._conn.commit()
+            return chunk_id
+
+    def add_chunk_embedding(self, chunk_id: int, vec: Any, model: str) -> None:
+        arr = l2_normalize(vec)
+        if arr.size == 0:
+            return
+        blob = arr.astype(np.float32).tobytes()
+        now = time.time()
+        with self._lock:
+            if self._closed:
+                return
+            self._conn.execute(
+                """
+                INSERT INTO chunk_embeddings (chunk_id, model, dim, vec, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(chunk_id) DO UPDATE SET
+                    model = excluded.model,
+                    dim = excluded.dim,
+                    vec = excluded.vec,
+                    updated_at = excluded.updated_at
+                """,
+                (int(chunk_id), str(model or "unknown"), int(arr.size), blob, now),
+            )
+            self._conn.commit()
+
+    def list_documents(self, limit: int = 20) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT d.id, d.title, d.path, d.kind, d.size_bytes, d.created_at,
+                       (SELECT COUNT(*) FROM doc_chunks c WHERE c.doc_id = d.id) AS chunk_count
+                FROM documents d
+                ORDER BY d.created_at DESC, d.id DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "title": str(r["title"]),
+                "path": str(r["path"]),
+                "kind": str(r["kind"]),
+                "size_bytes": int(r["size_bytes"]),
+                "created_at": float(r["created_at"]),
+                "chunk_count": int(r["chunk_count"]),
+            }
+            for r in rows
+        ]
+
+    def get_document_chunks_count(self, doc_id: int) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM doc_chunks WHERE doc_id = ?",
+                (int(doc_id),),
+            ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    def delete_document(self, doc_id: int) -> bool:
+        with self._lock:
+            doc = self._conn.execute("SELECT id FROM documents WHERE id = ?", (int(doc_id),)).fetchone()
+            if doc is None:
+                return False
+            chunks = self._conn.execute(
+                "SELECT id, content FROM doc_chunks WHERE doc_id = ?",
+                (int(doc_id),),
+            ).fetchall()
+            self._conn.execute(
+                "DELETE FROM chunk_embeddings WHERE chunk_id IN (SELECT id FROM doc_chunks WHERE doc_id = ?)",
+                (int(doc_id),),
+            )
+            if self._doc_fts_enabled:
+                for ch in chunks:
+                    self._conn.execute(
+                        "INSERT INTO doc_chunks_fts(doc_chunks_fts, rowid, content) VALUES('delete', ?, ?)",
+                        (int(ch["id"]), str(ch["content"])),
+                    )
+            self._conn.execute("DELETE FROM doc_chunks WHERE doc_id = ?", (int(doc_id),))
+            self._conn.execute("DELETE FROM documents WHERE id = ?", (int(doc_id),))
+            self._conn.commit()
+            return True
+
+    def get_chunks_missing_embeddings(self, limit: int = 50) -> list[tuple[int, str]]:
+        if limit <= 0:
+            return []
+        with self._lock:
+            if self._closed:
+                return []
+            rows = self._conn.execute(
+                """
+                SELECT c.id, c.content
+                FROM doc_chunks c
+                LEFT JOIN chunk_embeddings e ON e.chunk_id = c.id
+                WHERE e.chunk_id IS NULL
+                ORDER BY c.id ASC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [(int(r["id"]), str(r["content"])) for r in rows]
+
+    @staticmethod
+    def _build_archive_like_terms(q: str) -> list[str]:
+        terms: list[str] = []
+        seen: set[str] = set()
+
+        def _add(tok: str) -> None:
+            t = tok.strip()
+            if len(t) >= 2 and t not in seen:
+                seen.add(t)
+                terms.append(t)
+
+        for tok in _FTS_TOKEN_RE.findall(q):
+            _add(tok)
+            # Extract 2~4 char sliding windows for long CJK phrases (unicode61 treats them as one token)
+            cjk = "".join(ch for ch in tok if "\u4e00" <= ch <= "\u9fff")
+            if len(cjk) >= 4:
+                for win in (2, 3, 4):
+                    if len(cjk) < win:
+                        continue
+                    step = max(1, (len(cjk) - win) // 2) if len(cjk) > win + 2 else 1
+                    for idx in range(0, len(cjk) - win + 1, step):
+                        _add(cjk[idx : idx + win])
+                        if len(terms) >= 12:
+                            break
+                    if len(terms) >= 12:
+                        break
+        if not terms:
+            stripped = q.strip()[:20]
+            if stripped:
+                terms.append(stripped)
+        return terms[:8]
+
+    def _keyword_search_archive_rows(self, q: str, kw_limit: int) -> list[sqlite3.Row]:
+        rows: list[sqlite3.Row] = []
+        if self._doc_fts_enabled:
+            fts_q = _sanitize_fts_query(q)
+            if fts_q:
+                try:
+                    rows = self._conn.execute(
+                        """
+                        SELECT c.id AS chunk_id, c.doc_id, d.title, d.path, c.chunk_index, c.content
+                        FROM doc_chunks_fts
+                        JOIN doc_chunks c ON c.id = doc_chunks_fts.rowid
+                        JOIN documents d ON d.id = c.doc_id
+                        WHERE doc_chunks_fts MATCH ?
+                        ORDER BY bm25(doc_chunks_fts)
+                        LIMIT ?
+                        """,
+                        (fts_q, kw_limit),
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    rows = []
+        if not rows:
+            terms = self._build_archive_like_terms(q)
+            if terms:
+                clauses = " OR ".join("c.content LIKE ? OR d.title LIKE ?" for _ in terms)
+                params: list[Any] = []
+                for t in terms:
+                    like_t = f"%{t}%"
+                    params.extend([like_t, like_t])
+                params.append(kw_limit)
+                rows = self._conn.execute(
+                    f"""
+                    SELECT c.id AS chunk_id, c.doc_id, d.title, d.path, c.chunk_index, c.content
+                    FROM doc_chunks c
+                    JOIN documents d ON d.id = c.doc_id
+                    WHERE {clauses}
+                    ORDER BY c.id DESC
+                    LIMIT ?
+                    """,
+                    params,
+                ).fetchall()
+        return rows
+
+    def _vector_search_archive_ids(self, q: str, vec_limit: int, *, query_vec: Any | None = None) -> list[int]:
+        q_vec: np.ndarray | None = None
+        if query_vec is not None:
+            q_vec = l2_normalize(query_vec)
+        elif self.embed_enabled and self.embedder is not None:
+            vecs, _model = self._call_embedder([q])
+            if not vecs:
+                return []
+            q_vec = vecs[0]
+        else:
+            return []
+
+        if q_vec is None or q_vec.size == 0 or float(np.linalg.norm(q_vec)) <= 1e-12:
+            return []
+
+        with self._lock:
+            if self._closed:
+                return []
+            emb_rows = self._conn.execute(
+                "SELECT chunk_id, dim, vec FROM chunk_embeddings WHERE dim = ?",
+                (int(q_vec.size),),
+            ).fetchall()
+        if not emb_rows:
+            return []
+
+        ids: list[int] = []
+        vecs_list: list[np.ndarray] = []
+        for r in emb_rows:
+            arr = np.frombuffer(r["vec"], dtype=np.float32).copy()
+            if arr.size != q_vec.size:
+                continue
+            ids.append(int(r["chunk_id"]))
+            vecs_list.append(arr)
+        if not vecs_list:
+            return []
+
+        mat = np.vstack(vecs_list)
+        norms = np.linalg.norm(mat, axis=1, keepdims=True)
+        valid = norms[:, 0] > 1e-12
+        if not np.any(valid):
+            return []
+        mat = mat[valid] / norms[valid]
+        valid_ids = [cid for cid, ok in zip(ids, valid) if ok]
+        scores = mat @ q_vec
+        order = np.argsort(-scores)
+        out: list[int] = []
+        for idx in order[:vec_limit]:
+            if float(scores[int(idx)]) > 1e-6:
+                out.append(valid_ids[int(idx)])
+        return out
+
+    def search_archive_chunks(
+        self,
+        query: str,
+        limit: int = 5,
+        *,
+        query_vec: Any | None = None,
+    ) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        q = (query or "").strip()
+        if not q:
+            return []
+
+        kw_limit = max(limit * 4, 20)
+        vec_limit = max(limit * 3, 15)
+        with self._lock:
+            kw_rows = self._keyword_search_archive_rows(q, kw_limit)
+
+        kw_ids = [int(r["chunk_id"]) for r in kw_rows]
+        vec_ids = self._vector_search_archive_ids(q, vec_limit, query_vec=query_vec)
+
+        rrf_k = self._hybrid_rrf_k
+        if not vec_ids:
+            return [
+                {
+                    "chunk_id": int(r["chunk_id"]),
+                    "doc_id": int(r["doc_id"]),
+                    "title": str(r["title"]),
+                    "path": str(r["path"]),
+                    "chunk_index": int(r["chunk_index"]),
+                    "content": str(r["content"]),
+                    "score": round(1.0 / (rrf_k + rank), 6),
+                }
+                for rank, r in enumerate(kw_rows[:limit], start=1)
+            ]
+
+        scores: dict[int, float] = {}
+        kw_rank_map: dict[int, int] = {}
+        vec_rank_map: dict[int, int] = {}
+        for rank, cid in enumerate(kw_ids, start=1):
+            scores[cid] = scores.get(cid, 0.0) + 1.0 / (rrf_k + rank)
+            kw_rank_map[cid] = rank
+        for rank, cid in enumerate(vec_ids, start=1):
+            scores[cid] = scores.get(cid, 0.0) + 1.0 / (rrf_k + rank)
+            vec_rank_map[cid] = rank
+
+        inf = 10**9
+        ranked_ids = sorted(
+            scores.keys(),
+            key=lambda cid: (-scores[cid], kw_rank_map.get(cid, inf), vec_rank_map.get(cid, inf)),
+        )[:limit]
+        if not ranked_ids:
+            return []
+
+        placeholders = ",".join("?" for _ in ranked_ids)
+        with self._lock:
+            fetched = self._conn.execute(
+                f"""
+                SELECT c.id AS chunk_id, c.doc_id, d.title, d.path, c.chunk_index, c.content
+                FROM doc_chunks c
+                JOIN documents d ON d.id = c.doc_id
+                WHERE c.id IN ({placeholders})
+                """,
+                ranked_ids,
+            ).fetchall()
+        by_id = {int(r["chunk_id"]): r for r in fetched}
+        return [
+            {
+                "chunk_id": int(by_id[cid]["chunk_id"]),
+                "doc_id": int(by_id[cid]["doc_id"]),
+                "title": str(by_id[cid]["title"]),
+                "path": str(by_id[cid]["path"]),
+                "chunk_index": int(by_id[cid]["chunk_index"]),
+                "content": str(by_id[cid]["content"]),
+                "score": round(float(scores[cid]), 6),
+            }
+            for cid in ranked_ids
+            if cid in by_id
+        ]
 
     # ---------- Usage Logs ----------
     def log_usage(

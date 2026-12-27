@@ -27,6 +27,7 @@ from jarvis.gui_agent.planner import is_gui_agent_intent
 from jarvis.gui_agent.task_manager import GUITaskManager, format_pause_reason, is_confirm_whitelist_utterance
 from jarvis.llm.base import LLMProvider, ToolCallRequest
 from jarvis.llm.factory import create_llm_provider
+from jarvis.memory.archive import run_archive_command
 from jarvis.memory.personas import detect_role_command, get_persona, list_personas
 from jarvis.memory.store import MemoryStore
 from jarvis.os_control.action_router import (
@@ -76,7 +77,7 @@ _TOOL_INTENT_RE = re.compile(
     r"("
     r"search|web|url|http|news|weather|time|date|clock|cpu|ram|memory|gpu|process|app|open|launch|"
     r"volume|mute|music|media|play|pause|next|prev|screen|vision|screenshot|file|doc|pdf|docx|"
-    r"remember|recall|remind|timer|monitor|watch|code|python|exec|run|calc|briefing|dossier|timemachine|"
+    r"remember|recall|remind|timer|monitor|watch|code|python|exec|run|calc|briefing|dossier|archive|timemachine|"
     r"edge|chrome|bilibili|b站|哔哩哔哩|知乎|百度|必应|github|淘宝|京东|小红书|抖音|微博|微信|qq|酷狗|网易云|波点|wps|word|excel|学习通|"
     r"gpt|openai|chatgpt|claude|gemini|deepseek|特朗普|习近平|会谈|会晤|总统|主席|事件|歌曲|电影|"
     r"搜索|搜一下|查一下|查一查|帮我搜|帮我查|给我查|查询|浏览器|调研|网页|链接|官网|新闻|热搜|股价|天气|"
@@ -923,6 +924,7 @@ class JarvisOrchestrator:
                 "- `/fetch <URL> [提取问题]` — Keenable 抓取网页干净 Markdown 或定向提取\n"
                 "- `/research <主题>` — Keenable 深度调研 + LLM 带引用综合\n"
                 "- `/dossier <主题>` — 多路并行调研并生成本地 Markdown/HTML **情报档案**\n"
+                "- `/archive import <路径>` / `/archive list` / `/archive search <词>` / `/archive forget <id>` — 本地档案库导入与带出处检索\n"
                 "- `/monitors` — 查看运行中的 Keenable Monitors v2 哨兵监控\n"
                 "- `/timemachine <YYYY-MM-DD> <关键词或URL>` — Keenable 时光机快照\n"
                 "- `/briefing` — **早间战术简报协议**（时间 + 硬件 + 科技热点 + 监控）\n"
@@ -1071,6 +1073,11 @@ class JarvisOrchestrator:
                 reply += f"{i}. [{s.title}]({s.url}) {'`已精读`' if s.fetched else ''}\n"
             self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": reply}, turn_id=tid)
             return reply, srcs
+
+        if cmd == "/archive":
+            reply = await run_archive_command(self.memory, arg)
+            self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": reply}, turn_id=tid)
+            return reply, []
 
         if cmd == "/status":
             diag = await self.run_diagnostics()
@@ -1337,6 +1344,7 @@ class JarvisOrchestrator:
                         "- 查实时新闻/信息问答 → 优先用 `keenable_search` / `keenable_fetch`；\n"
                         "- 在本机真实 Edge 打开网站/搜索/输入/点击/滚动/读当前页 → 用 `browser_open` / `browser_control`；\n"
                         "- 打开或操控桌面软件、文件夹、窗口、快捷键、打字、QQ/微信发消息 → 用 `launch_app` / `open_folder` / `window_control` / `desktop_input` / `send_chat_message` / `control_media_volume`。\n"
+                        "- 用户询问自己的档案、笔记、已导入资料内容 → 调 `search_archive`，回答保留【来源：《标题》 片段#N】，查不到就直说没有，不得编造出处。\n"
                         "- 严禁在未调用工具的情况下假装已经打开了应用、文件夹或网页！必须真实调用工具，并严格按工具返回结果如实回复。"
                     ),
                 }
