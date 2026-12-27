@@ -310,6 +310,59 @@ void main(){
   outColor = vec4(col, 1.0);
 }`;
 
+  const QUAD_VS = `#version 300 es
+precision highp float;
+out vec2 v_uv;
+void main(){
+  float x = (gl_VertexID == 1) ? 3.0 : -1.0;
+  float y = (gl_VertexID == 2) ? 3.0 : -1.0;
+  gl_Position = vec4(x, y, 0.0, 1.0);
+  v_uv = vec2((x + 1.0) * 0.5, (y + 1.0) * 0.5);
+}`;
+
+  const BRIGHT_FS = `#version 300 es
+precision highp float;
+uniform sampler2D u_tex;
+uniform float u_threshold;
+in vec2 v_uv;
+out vec4 outColor;
+void main(){
+  vec3 c = texture(u_tex, v_uv).rgb;
+  float l = max(c.r, max(c.g, c.b));
+  float k = max(l - u_threshold, 0.0) / max(l, 1e-4);
+  outColor = vec4(c * k, 1.0);
+}`;
+
+  const BLUR_FS = `#version 300 es
+precision highp float;
+uniform sampler2D u_tex;
+uniform vec2 u_dir;
+in vec2 v_uv;
+out vec4 outColor;
+void main(){
+  vec3 sum = texture(u_tex, v_uv).rgb * 0.227027;
+  sum += texture(u_tex, v_uv + u_dir * 1.384615).rgb * 0.316216;
+  sum += texture(u_tex, v_uv - u_dir * 1.384615).rgb * 0.316216;
+  sum += texture(u_tex, v_uv + u_dir * 3.230769).rgb * 0.070270;
+  sum += texture(u_tex, v_uv - u_dir * 3.230769).rgb * 0.070270;
+  outColor = vec4(sum, 1.0);
+}`;
+
+  const COMPOSITE_FS = `#version 300 es
+precision highp float;
+uniform sampler2D u_scene;
+uniform sampler2D u_bloomA;
+uniform sampler2D u_bloomB;
+in vec2 v_uv;
+out vec4 outColor;
+void main(){
+  vec3 s = texture(u_scene, v_uv).rgb;
+  vec3 b = texture(u_bloomA, v_uv).rgb * 0.9 + texture(u_bloomB, v_uv).rgb * 0.8;
+  vec3 col = s + b * 1.1;
+  col = 1.0 - exp(-col * 1.18);
+  outColor = vec4(col, 1.0);
+}`;
+
   class BrainGraph3D {
     constructor(canvas, onSelect, gl) {
       if (!window.BrainMath) {
@@ -354,9 +407,21 @@ void main(){
       this._hudLastMs = 0;
       this._lastDrawCalls = 0;
       this.pulseLevel = 0;
-      this.currentAmp = 0.11;
+      this.currentAmp = 0.12;
+      this.pulses = [];
       this._disposed = false;
       this._rafId = 0;
+
+      // Bloom post-processing state
+      this.bloomEnabled = false;
+      this.useFloatFBO = false;
+      this.sceneRT = null;
+      this.halfRT0 = null;
+      this.halfRT1 = null;
+      this.quarterRT0 = null;
+      this.quarterRT1 = null;
+      this._bloomW = 0;
+      this._bloomH = 0;
 
       // Reusable arrays
       this._ribbonMesh = new DynamicMesh(60000);
@@ -373,6 +438,14 @@ void main(){
       this._ringW13 = new Float32Array(13);
       this._ringC13 = Array.from({ length: 13 }, () => [0, 0, 0]);
       this._ringA13 = new Float32Array(13);
+      this._burstRingPts33 = Array.from({ length: 33 }, () => [0, 0, 0]);
+      this._burstRingW33 = new Float32Array(33);
+      this._burstRingC33 = Array.from({ length: 33 }, () => [0, 0, 0]);
+      this._burstRingA33 = new Float32Array(33);
+      this._rayPts2 = [[0, 0, 0], [0, 0, 0]];
+      this._rayW2 = new Float32Array(2);
+      this._rayC2 = [[0, 0, 0], [0, 0, 0]];
+      this._rayA2 = new Float32Array(2);
       this._tips = [];
 
       this._initGL();
@@ -449,6 +522,134 @@ void main(){
       gl.enableVertexAttribArray(3);
       gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 32, 28);
       gl.bindVertexArray(null);
+
+      // Bloom fullscreen-triangle pipeline
+      this.quadVao = gl.createVertexArray();
+      try {
+        this.progBright = linkProgram(gl, QUAD_VS, BRIGHT_FS);
+        this.uBright = {
+          tex: gl.getUniformLocation(this.progBright, "u_tex"),
+          threshold: gl.getUniformLocation(this.progBright, "u_threshold"),
+        };
+        this.progBlur = linkProgram(gl, QUAD_VS, BLUR_FS);
+        this.uBlur = {
+          tex: gl.getUniformLocation(this.progBlur, "u_tex"),
+          dir: gl.getUniformLocation(this.progBlur, "u_dir"),
+        };
+        this.progComposite = linkProgram(gl, QUAD_VS, COMPOSITE_FS);
+        this.uComposite = {
+          scene: gl.getUniformLocation(this.progComposite, "u_scene"),
+          bloomA: gl.getUniformLocation(this.progComposite, "u_bloomA"),
+          bloomB: gl.getUniformLocation(this.progComposite, "u_bloomB"),
+        };
+        this._hasFloatExt = Boolean(
+          gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float")
+        );
+        this.bloomEnabled = true;
+      } catch (err) {
+        console.warn("[BrainGraph3D] Bloom shaders unavailable, rendering direct:", err);
+        this.bloomEnabled = false;
+      }
+    }
+
+    _destroyRT(rt) {
+      if (!rt) return;
+      const gl = this.gl;
+      if (rt.rbo) gl.deleteRenderbuffer(rt.rbo);
+      if (rt.tex) gl.deleteTexture(rt.tex);
+      if (rt.fbo) gl.deleteFramebuffer(rt.fbo);
+    }
+
+    _destroyBloomTargets() {
+      this._destroyRT(this.sceneRT); this.sceneRT = null;
+      this._destroyRT(this.halfRT0); this.halfRT0 = null;
+      this._destroyRT(this.halfRT1); this.halfRT1 = null;
+      this._destroyRT(this.quarterRT0); this.quarterRT0 = null;
+      this._destroyRT(this.quarterRT1); this.quarterRT1 = null;
+      this._bloomW = 0;
+      this._bloomH = 0;
+    }
+
+    _createRenderTarget(w, h, useFloat, withDepth) {
+      const gl = this.gl;
+      const rw = Math.max(1, w | 0);
+      const rh = Math.max(1, h | 0);
+      const fbo = gl.createFramebuffer();
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        useFloat ? gl.RGBA16F : gl.RGBA8,
+        rw,
+        rh,
+        0,
+        gl.RGBA,
+        useFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE,
+        null
+      );
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      let rbo = null;
+      if (withDepth) {
+        rbo = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, rbo);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, rw, rh);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rbo);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      }
+      const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      if (!ok) {
+        this._destroyRT({ fbo, tex, rbo });
+        return null;
+      }
+      return { fbo, tex, rbo, w: rw, h: rh };
+    }
+
+    _rebuildBloomTargets(w, h) {
+      if (!this.bloomEnabled) return;
+      if (this._bloomW === w && this._bloomH === h && this.sceneRT) return;
+      this._destroyBloomTargets();
+
+      const tryBuild = (useFloat) => {
+        const hw = Math.max(1, w >> 1);
+        const hh = Math.max(1, h >> 1);
+        const qw = Math.max(1, w >> 2);
+        const qh = Math.max(1, h >> 2);
+        const sRT = this._createRenderTarget(w, h, useFloat, true);
+        const h0 = sRT ? this._createRenderTarget(hw, hh, useFloat, false) : null;
+        const h1 = h0 ? this._createRenderTarget(hw, hh, useFloat, false) : null;
+        const q0 = h1 ? this._createRenderTarget(qw, qh, useFloat, false) : null;
+        const q1 = q0 ? this._createRenderTarget(qw, qh, useFloat, false) : null;
+        if (sRT && h0 && h1 && q0 && q1) {
+          this.sceneRT = sRT;
+          this.halfRT0 = h0;
+          this.halfRT1 = h1;
+          this.quarterRT0 = q0;
+          this.quarterRT1 = q1;
+          this.useFloatFBO = useFloat;
+          this._bloomW = w;
+          this._bloomH = h;
+          return true;
+        }
+        this._destroyRT(sRT);
+        this._destroyRT(h0);
+        this._destroyRT(h1);
+        this._destroyRT(q0);
+        this._destroyRT(q1);
+        return false;
+      };
+
+      if (this._hasFloatExt && tryBuild(true)) return;
+      if (tryBuild(false)) return;
+      this.bloomEnabled = false;
+      this.useFloatFBO = false;
     }
 
     _initPseudopods() {
@@ -660,17 +861,31 @@ void main(){
       }
     }
 
+    nowSec() {
+      return (performance.now() - this._startMs) * 0.001;
+    }
+
     pulseRecall(factIds) {
-      const nowSec = (performance.now() - this._startMs) * 0.001;
       const ids = Array.isArray(factIds) ? factIds : [];
       if (!ids.length) return;
-      this.pulseLevel = Math.min(1.0, this.pulseLevel + 0.85);
+      const targets = [];
+      const seen = new Set();
       for (const rawId of ids) {
         const key = String(rawId).startsWith("f_") ? String(rawId) : `f_${rawId}`;
+        if (seen.has(key)) continue;
         const n = this.nodeByKey.get(key);
-        if (n) {
-          n.flashUntil = Math.max(n.flashUntil || 0, nowSec + 1.2);
+        if (n && n.kind === "fact") {
+          seen.add(key);
+          targets.push(n);
+          if (targets.length >= 6) break;
         }
+      }
+      if (!targets.length) return;
+      const now = this.nowSec();
+      this.pulses.push({ start: now, targets });
+      this.pulseLevel = 1.0;
+      for (const t of targets) {
+        t.flashUntil = Math.max(t.flashUntil || 0, now + 1.9);
       }
     }
 
@@ -681,6 +896,8 @@ void main(){
         edges: this.edges.length,
         fps: this.fps,
         drawCalls: this._lastDrawCalls,
+        bloom: this.bloomEnabled,
+        hdr: this.useFloatFBO,
       };
     }
 
@@ -1024,19 +1241,132 @@ void main(){
         }
       }
 
-      // 4. Node 3-layer soft glowing point sprites
+      // 4. Recall light-flow pulses (3 waves along 2-segment hub->cat->fact Bezier paths + 3D burst rings & 10 rays)
+      for (let i = 0; i < this.nodes.length; i++) {
+        this.nodes[i]._burstBoost = 0;
+      }
+      if (this.pulses.length > 0) {
+        const edgeByTargetKey = new Map();
+        for (let i = 0; i < this.edges.length; i++) {
+          const e = this.edges[i];
+          edgeByTargetKey.set(e.b.key, e);
+        }
+        const waveAlphas = [0.95, 0.60, 0.35, 0.20, 0.10];
+        const waveSizes = [22.0, 16.0, 12.0, 9.0, 6.5];
+        const headWarm = [1.0, 0.95, 0.80];
+        const tailCyan = [0.0, 0.88, 1.0];
+        const burstCyan = [0.15, 0.94, 1.0];
+        const burstAmber = [1.0, 0.78, 0.32];
+        const bPts = this._burstRingPts33;
+        const bW = this._burstRingW33;
+        const bC = this._burstRingC33;
+        const bA = this._burstRingA33;
+        const alivePulses = [];
+
+        for (let pIdx = 0; pIdx < this.pulses.length; pIdx++) {
+          const pulse = this.pulses[pIdx];
+          const elapsed = tSec - pulse.start;
+          if (elapsed > 2.74) continue;
+          alivePulses.push(pulse);
+
+          for (let ti = 0; ti < pulse.targets.length; ti++) {
+            const target = pulse.targets[ti];
+            if (!this.nodeByKey.has(target.key)) continue;
+            const e2 = edgeByTargetKey.get(target.key);
+            const e1 = e2 ? edgeByTargetKey.get(e2.a.key) : null;
+
+            for (let w = 0; w < 3; w++) {
+              const localT = elapsed - w * 0.28;
+              if (localT >= 0 && localT <= 1.1 && e1 && e2) {
+                const prog = (localT / 1.1) * 2.0;
+                for (let h = 0; h < 5; h++) {
+                  const headS = prog - h * 0.045;
+                  if (headS < 0 || headS > 2.0) continue;
+                  for (let tr = 0; tr < 5; tr++) {
+                    const s = headS - tr * 0.022;
+                    if (s < 0 || s > 2.0) continue;
+                    const pt = M.segmentBezierOnPaths(
+                      e1.a.pos, e1.ctrl, e1.b.pos,
+                      e2.a.pos, e2.ctrl, e2.b.pos,
+                      s
+                    );
+                    const col = M.vLerp(headWarm, tailCyan, tr / 4);
+                    pts.push(pt, col, waveAlphas[tr] * (1.0 - h * 0.12), waveSizes[tr]);
+                  }
+                }
+              }
+
+              const burstT = localT - 1.1;
+              if (burstT >= 0 && burstT <= 0.8) {
+                const frac = burstT / 0.8;
+                const fade = 1.0 - frac;
+                target._burstBoost = Math.max(target._burstBoost || 0, 1.4 * fade);
+
+                // Camera-facing 3D expanding ring (32 segments)
+                const toEye = M.vNorm(M.vSub(this.eye, target.pos));
+                let rRight = M.vCross(toEye, [0, 1, 0]);
+                if (M.vLen(rRight) < 1e-4) rRight = M.vCross(toEye, [1, 0, 0]);
+                rRight = M.vNorm(rRight);
+                const rUp = M.vCross(rRight, toEye);
+                const rad = 0.12 + frac * 1.25;
+                const ringCol = M.vLerp(burstAmber, burstCyan, frac);
+                const ringAlpha = 0.85 * fade;
+                for (let k = 0; k <= 32; k++) {
+                  const a = (k / 32) * Math.PI * 2;
+                  const ca = Math.cos(a) * rad;
+                  const sa = Math.sin(a) * rad;
+                  bPts[k][0] = target.pos[0] + rRight[0] * ca + rUp[0] * sa;
+                  bPts[k][1] = target.pos[1] + rRight[1] * ca + rUp[1] * sa;
+                  bPts[k][2] = target.pos[2] + rRight[2] * ca + rUp[2] * sa;
+                  bW[k] = 0.014 * (0.4 + 0.6 * fade);
+                  bC[k][0] = ringCol[0]; bC[k][1] = ringCol[1]; bC[k][2] = ringCol[2];
+                  bA[k] = ringAlpha;
+                }
+                mesh.pushRibbon(bPts, bW, bC, bA, this.eye);
+
+                // 10 radiating temporary short rays
+                const rayLen = 0.10 + 0.40 * fade;
+                for (let rIdx = 0; rIdx < 10; rIdx++) {
+                  const ra = (rIdx / 10) * Math.PI * 2 + w * 0.31;
+                  const ca = Math.cos(ra), sa = Math.sin(ra);
+                  const dirX = rRight[0] * ca + rUp[0] * sa;
+                  const dirY = rRight[1] * ca + rUp[1] * sa;
+                  const dirZ = rRight[2] * ca + rUp[2] * sa;
+                  this._rayPts2[0][0] = target.pos[0] + dirX * 0.06;
+                  this._rayPts2[0][1] = target.pos[1] + dirY * 0.06;
+                  this._rayPts2[0][2] = target.pos[2] + dirZ * 0.06;
+                  this._rayPts2[1][0] = target.pos[0] + dirX * (0.06 + rayLen);
+                  this._rayPts2[1][1] = target.pos[1] + dirY * (0.06 + rayLen);
+                  this._rayPts2[1][2] = target.pos[2] + dirZ * (0.06 + rayLen);
+                  this._rayW2[0] = 0.012 * fade;
+                  this._rayW2[1] = 0.002;
+                  this._rayC2[0][0] = headWarm[0]; this._rayC2[0][1] = headWarm[1]; this._rayC2[0][2] = headWarm[2];
+                  this._rayC2[1][0] = burstCyan[0]; this._rayC2[1][1] = burstCyan[1]; this._rayC2[1][2] = burstCyan[2];
+                  this._rayA2[0] = 0.85 * fade;
+                  this._rayA2[1] = 0.0;
+                  mesh.pushRibbon(this._rayPts2, this._rayW2, this._rayC2, this._rayA2, this.eye);
+                }
+              }
+            }
+          }
+        }
+        this.pulses = alivePulses;
+      }
+
+      // 5. Node 3-layer soft glowing point sprites
       for (let i = 0; i < this.nodes.length; i++) {
         const n = this.nodes[i];
         if (n.kind === "hub") continue;
         const bornScale = easeOutBack(Math.min(1, (tSec - n.bornAt) / 0.4));
         const flashing = n.flashUntil && tSec < n.flashUntil ? 1.0 + 0.55 * Math.sin((n.flashUntil - tSec) * 14) : 1.0;
+        const burstScale = 1.0 + (n._burstBoost || 0);
         const isHot = n === this.hoverNode || n === this.dragNode || n === this.selectedNode;
-        const kSize = (n.kind === "cat" ? 1.25 : 0.92) * bornScale * flashing * (isHot ? 1.25 : 1.0);
+        const kSize = (n.kind === "cat" ? 1.25 : 0.92) * bornScale * flashing * burstScale * (isHot ? 1.25 : 1.0);
         const brightCore = M.vLerp(n.color, [1.0, 1.0, 1.0], 0.65);
         pts.push(n.pos, n.color, 0.14, 40.0 * kSize);
         pts.push(n.pos, n.color, 0.26, 22.0 * kSize);
         pts.push(n.pos, brightCore, 0.90, 9.5 * kSize);
-        if (isHot || (n.flashUntil && tSec < n.flashUntil)) {
+        if (isHot || (n.flashUntil && tSec < n.flashUntil) || (n._burstBoost || 0) > 0.05) {
           pts.push(n.pos, [0.4, 0.96, 1.0], 0.24, 54.0 * kSize);
         }
       }
@@ -1172,8 +1502,9 @@ void main(){
       }
 
       // Pulse decay & core amplitude
-      this.pulseLevel = Math.max(0, this.pulseLevel - dt * 0.85);
-      this.currentAmp = 0.11 + 0.08 * this.pulseLevel;
+      this.pulseLevel *= 0.96;
+      if (this.pulseLevel < 0.001) this.pulseLevel = 0;
+      this.currentAmp = 0.12 + 0.10 * this.pulseLevel;
 
       // Camera inertia when not dragging orbit
       if (!this.pointerState || this.pointerState.mode !== "orbit") {
@@ -1206,11 +1537,120 @@ void main(){
       if (steps === 2 && this._physAcc > 0.05) this._physAcc = 0;
 
       this._buildFrameGeometry(tSec);
+      this._rebuildBloomTargets(targetW, targetH);
 
-      // WebGL2 render pass
       const gl = this.gl;
       let drawCalls = 0;
-      gl.viewport(0, 0, targetW, targetH);
+      if (this.bloomEnabled && this.sceneRT && this.halfRT0 && this.halfRT1 && this.quarterRT0 && this.quarterRT1) {
+        // Pass 1: Render 3D scene into offscreen sceneRT
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneRT.fbo);
+        gl.viewport(0, 0, this.sceneRT.w, this.sceneRT.h);
+        drawCalls += this._renderScene(tSec, this.sceneRT.h);
+
+        // Pass 2: Bloom extract + multi-scale separable Gaussian blur + tonemap composite
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.BLEND);
+        gl.depthMask(false);
+        gl.bindVertexArray(this.quadVao);
+
+        // Bright pass -> halfRT0
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.halfRT0.fbo);
+        gl.viewport(0, 0, this.halfRT0.w, this.halfRT0.h);
+        gl.useProgram(this.progBright);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.sceneRT.tex);
+        gl.uniform1i(this.uBright.tex, 0);
+        gl.uniform1f(this.uBright.threshold, 0.32);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        drawCalls++;
+
+        // Half-res separable blur H then V
+        gl.useProgram(this.progBlur);
+        gl.uniform1i(this.uBlur.tex, 0);
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.halfRT1.fbo);
+        gl.viewport(0, 0, this.halfRT1.w, this.halfRT1.h);
+        gl.bindTexture(gl.TEXTURE_2D, this.halfRT0.tex);
+        gl.uniform2f(this.uBlur.dir, 1.5 / this.halfRT0.w, 0.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        drawCalls++;
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.halfRT0.fbo);
+        gl.viewport(0, 0, this.halfRT0.w, this.halfRT0.h);
+        gl.bindTexture(gl.TEXTURE_2D, this.halfRT1.tex);
+        gl.uniform2f(this.uBlur.dir, 0.0, 1.5 / this.halfRT1.h);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        drawCalls++;
+
+        // Downsample halfRT0 -> quarterRT1 (threshold 0)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.quarterRT1.fbo);
+        gl.viewport(0, 0, this.quarterRT1.w, this.quarterRT1.h);
+        gl.useProgram(this.progBright);
+        gl.bindTexture(gl.TEXTURE_2D, this.halfRT0.tex);
+        gl.uniform1i(this.uBright.tex, 0);
+        gl.uniform1f(this.uBright.threshold, 0.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        drawCalls++;
+
+        // Quarter-res separable blur (2 rounds H/V for soft glow)
+        gl.useProgram(this.progBlur);
+        gl.uniform1i(this.uBlur.tex, 0);
+        for (let r = 0; r < 2; r++) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, this.quarterRT0.fbo);
+          gl.viewport(0, 0, this.quarterRT0.w, this.quarterRT0.h);
+          gl.bindTexture(gl.TEXTURE_2D, this.quarterRT1.tex);
+          gl.uniform2f(this.uBlur.dir, 1.5 / this.quarterRT1.w, 0.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          drawCalls++;
+
+          gl.bindFramebuffer(gl.FRAMEBUFFER, this.quarterRT1.fbo);
+          gl.viewport(0, 0, this.quarterRT1.w, this.quarterRT1.h);
+          gl.bindTexture(gl.TEXTURE_2D, this.quarterRT0.tex);
+          gl.uniform2f(this.uBlur.dir, 0.0, 1.5 / this.quarterRT0.h);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          drawCalls++;
+        }
+
+        // Composite to default framebuffer
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, targetW, targetH);
+        gl.useProgram(this.progComposite);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.sceneRT.tex);
+        gl.uniform1i(this.uComposite.scene, 0);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, this.halfRT0.tex);
+        gl.uniform1i(this.uComposite.bloomA, 1);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, this.quarterRT1.tex);
+        gl.uniform1i(this.uComposite.bloomB, 2);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        drawCalls++;
+
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindVertexArray(null);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.BLEND);
+        gl.depthMask(true);
+      } else {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, targetW, targetH);
+        drawCalls += this._renderScene(tSec, targetH);
+      }
+
+      this._lastDrawCalls = drawCalls;
+
+      this._drawLabels(rect.width, rect.height, dpr);
+
+      if (this.hudEl && nowMs - this._hudLastMs >= 250) {
+        this._hudLastMs = nowMs;
+        this.hudEl.textContent = `3D CORTEX · 节点 ${this.nodes.length} · 突触 ${this.edges.length} · FPS ${this.fps}`;
+      }
+    }
+
+    _renderScene(tSec, viewH) {
+      const gl = this.gl;
+      let drawCalls = 0;
       gl.clearColor(0.004, 0.010, 0.022, 1.0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
@@ -1256,7 +1696,7 @@ void main(){
         gl.useProgram(this.progPoints);
         gl.uniformMatrix4fv(this.uPoints.view, false, this.view);
         gl.uniformMatrix4fv(this.uPoints.proj, false, this.proj);
-        gl.uniform1f(this.uPoints.pointScale, targetH * 0.55);
+        gl.uniform1f(this.uPoints.pointScale, viewH * 0.55);
         gl.bindVertexArray(this.pointsVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.pointsVbo);
         gl.bufferData(gl.ARRAY_BUFFER, this._points.data.subarray(0, this._points.count * 8), gl.DYNAMIC_DRAW);
@@ -1266,14 +1706,7 @@ void main(){
 
       gl.bindVertexArray(null);
       gl.depthMask(true);
-      this._lastDrawCalls = drawCalls;
-
-      this._drawLabels(rect.width, rect.height, dpr);
-
-      if (this.hudEl && nowMs - this._hudLastMs >= 250) {
-        this._hudLastMs = nowMs;
-        this.hudEl.textContent = `3D CORTEX · 节点 ${this.nodes.length} · 突触 ${this.edges.length} · FPS ${this.fps}`;
-      }
+      return drawCalls;
     }
 
     dispose() {
@@ -1290,6 +1723,11 @@ void main(){
       if (this._onWheel) this.canvas.removeEventListener("wheel", this._onWheel);
       const gl = this.gl;
       if (gl) {
+        this._destroyBloomTargets();
+        if (this.quadVao) gl.deleteVertexArray(this.quadVao);
+        if (this.progBright) gl.deleteProgram(this.progBright);
+        if (this.progBlur) gl.deleteProgram(this.progBlur);
+        if (this.progComposite) gl.deleteProgram(this.progComposite);
         if (this.coreVao) gl.deleteVertexArray(this.coreVao);
         if (this.coreVbo) gl.deleteBuffer(this.coreVbo);
         if (this.coreIbo) gl.deleteBuffer(this.coreIbo);

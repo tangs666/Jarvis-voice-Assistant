@@ -41,3 +41,45 @@ def test_static_assets_wired() -> None:
     # Confirm orb_webgl.js was not tampered with
     orb_js = (STATIC_DIR / "orb_webgl.js").read_text(encoding="utf-8")
     assert "WebGL2 GLSL" in orb_js
+
+
+def test_memory_recalled_event_and_frontend_hook() -> None:
+    from types import SimpleNamespace
+
+    from jarvis.core.events import EventType
+    from jarvis.core.orchestrator import JarvisOrchestrator
+
+    assert EventType.MEMORY_RECALLED.value == "MEMORY_RECALLED"
+
+    recorded: list[tuple[EventType, dict | None, int | None]] = []
+
+    class _FakeBus:
+        def emit(self, event_type: EventType, payload: dict | None = None, *, turn_id: int | None = None) -> None:
+            recorded.append((event_type, payload, turn_id))
+
+    fake_self = SimpleNamespace(events=_FakeBus())
+    JarvisOrchestrator._emit_memory_recalled(
+        fake_self,  # type: ignore[arg-type]
+        [SimpleNamespace(id=3), SimpleNamespace(id=5)],
+        7,
+    )
+    assert len(recorded) == 1
+    assert recorded[0][0] == EventType.MEMORY_RECALLED
+    assert recorded[0][1] == {"fact_ids": [3, 5]}
+    assert recorded[0][2] == 7
+
+    # Empty or None facts emit nothing
+    recorded.clear()
+    JarvisOrchestrator._emit_memory_recalled(fake_self, [], 8)  # type: ignore[arg-type]
+    JarvisOrchestrator._emit_memory_recalled(fake_self, None, 9)  # type: ignore[arg-type]
+    assert recorded == []
+
+    # Frontend app.js handles MEMORY_RECALLED -> brain.pulseRecall
+    app_js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    assert 'case "MEMORY_RECALLED":' in app_js
+    assert "brain.pulseRecall" in app_js
+
+    # Bloom pipeline present in brain_graph.js
+    brain_js = (STATIC_DIR / "brain_graph.js").read_text(encoding="utf-8")
+    assert "progComposite" in brain_js
+    assert "segmentBezierOnPaths" in brain_js

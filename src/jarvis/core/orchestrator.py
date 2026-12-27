@@ -1303,6 +1303,15 @@ class JarvisOrchestrator:
                 return "", []
         return "", []
 
+    def _emit_memory_recalled(self, facts: list[Any], turn_id: int | None = None) -> None:
+        try:
+            ids = [int(getattr(f, "id", 0) or 0) for f in (facts or []) if getattr(f, "id", None) is not None]
+            ids = [i for i in ids if i > 0][:6]
+            if ids:
+                self.events.emit(EventType.MEMORY_RECALLED, {"fact_ids": ids}, turn_id=turn_id)
+        except Exception:
+            pass
+
     async def _run_agent_loop(
         self,
         user_text: str,
@@ -1313,6 +1322,7 @@ class JarvisOrchestrator:
         tid = turn.turn_id
         token = turn.token
         facts = self.memory.recall_facts(user_text, limit=self.config.memory.recall_fact_limit)
+        self._emit_memory_recalled(facts, tid)
         recalled = [f.content for f in facts]
 
         history_records = self.memory.get_recent_messages(self.session.id, limit=self.config.llm.context_messages)

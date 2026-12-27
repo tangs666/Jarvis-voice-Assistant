@@ -162,6 +162,15 @@
     ];
   }
 
+  function segmentBezierOnPaths(p1a, p1b, p1c, p2a, p2b, p2c, s) {
+    if (s <= 1.0) {
+      const u = Math.max(0.0, Math.min(1.0, s));
+      return bezier3(p1a, p1b, p1c, u);
+    }
+    const u = Math.max(0.0, Math.min(1.0, s - 1.0));
+    return bezier3(p2a, p2b, p2c, u);
+  }
+
   function fibonacciSphere(n) {
     const count = Math.max(0, n | 0);
     const pts = [];
@@ -213,6 +222,7 @@
     raySphere,
     rayPlane,
     bezier3,
+    segmentBezierOnPaths,
     fibonacciSphere,
     coreDisplaceDir,
     mulberry32,

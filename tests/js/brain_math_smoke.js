@@ -56,9 +56,16 @@ assertClose(planeHit[1], 0, 1e-6);
 assertClose(planeHit[2], 0, 1e-6);
 assert.equal(M.rayPlane([0, 0, 5], [1, 0, 0], [0, 0, 0], [0, 0, 1]), null);
 
-// 4. bezier3
+// 4. bezier3 & segmentBezierOnPaths
 assert.deepEqual(M.bezier3([0, 0, 0], [1, 1, 1], [2, 0, 0], 0), [0, 0, 0]);
 assert.deepEqual(M.bezier3([0, 0, 0], [1, 1, 1], [2, 0, 0], 1), [2, 0, 0]);
+const p1a = [0, 0, 0], p1b = [1, 2, 0], p1c = [2, 0, 0];
+const p2a = [2, 0, 0], p2b = [3, -2, 0], p2c = [4, 0, 0];
+assert.deepEqual(M.segmentBezierOnPaths(p1a, p1b, p1c, p2a, p2b, p2c, 0), p1a);
+assert.deepEqual(M.segmentBezierOnPaths(p1a, p1b, p1c, p2a, p2b, p2c, 0.5), M.bezier3(p1a, p1b, p1c, 0.5));
+assert.deepEqual(M.segmentBezierOnPaths(p1a, p1b, p1c, p2a, p2b, p2c, 1.0), p1c);
+assert.deepEqual(M.segmentBezierOnPaths(p1a, p1b, p1c, p2a, p2b, p2c, 1.5), M.bezier3(p2a, p2b, p2c, 0.5));
+assert.deepEqual(M.segmentBezierOnPaths(p1a, p1b, p1c, p2a, p2b, p2c, 2.0), p2c);
 
 // 5. fibonacciSphere(96)
 const fib = M.fibonacciSphere(96);

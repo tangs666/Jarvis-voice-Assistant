@@ -277,6 +277,13 @@
           logThought(`💾 记住: ${p.content}`);
           break;
 
+        case "MEMORY_RECALLED":
+          if (brain && typeof brain.pulseRecall === "function" && p && Array.isArray(p.fact_ids)) {
+            brain.pulseRecall(p.fact_ids);
+            logThought("🧠 唤起记忆 ×" + p.fact_ids.length);
+          }
+          break;
+
         case "SYSTEM_LOG":
           logThought(p.message || "");
           break;
