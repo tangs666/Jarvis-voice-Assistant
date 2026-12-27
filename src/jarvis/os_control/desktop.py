@@ -183,6 +183,10 @@ class INPUT(ctypes.Structure):
 
 
 ADMIN_ELEVATION_ERROR = "这个软件是管理员权限开的，我操作不了，请用管理员身份重启我"
+QQ_TRAY_HIDDEN_ERROR = (
+    "QQ 现在被收在托盘里，聊天窗口没打开。"
+    "请点一下任务栏右下角（看不到就先点 ^ 展开隐藏图标）里的 QQ 图标，把主聊天窗口打开，再叫我一次。"
+)
 
 
 def is_process_elevated_above_current(pid: int) -> bool:
@@ -712,6 +716,90 @@ class DesktopController:
     def find_window(self, query: str) -> WindowInfo | None:
         hits = self.find_windows(query)
         return hits[0] if hits else None
+
+    def find_hidden_qq_main_window(self) -> WindowInfo | None:
+        """Detect a logged-in QQNT main window hidden in the system tray (IsWindowVisible=False).
+
+        NEVER calls ShowWindow on it (QQNT freezes synthetic input when force-restored from tray).
+        """
+        if sys.platform != "win32":
+            return None
+        try:
+            qq_pids = {
+                int(p.info["pid"])
+                for p in psutil.process_iter(["pid", "name"])
+                if str((p.info or {}).get("name") or "").lower() == "qq.exe"
+            }
+        except Exception:
+            return None
+        if not qq_pids:
+            return None
+
+        user32 = ctypes.windll.user32
+        found: list[WindowInfo] = []
+        enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        class _WINDOWPLACEMENT(ctypes.Structure):
+            _fields_ = [
+                ("length", wintypes.UINT),
+                ("flags", wintypes.UINT),
+                ("showCmd", wintypes.UINT),
+                ("ptMinPosition", wintypes.POINT),
+                ("ptMaxPosition", wintypes.POINT),
+                ("rcNormalPosition", wintypes.RECT),
+            ]
+
+        def _callback(hwnd: int, _lparam: int) -> bool:
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if int(pid.value) not in qq_pids:
+                return True
+            if user32.IsWindowVisible(hwnd):
+                return True
+            cls_buf = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(hwnd, cls_buf, 128)
+            if cls_buf.value != "Chrome_WidgetWin_1":
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            tbuf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, tbuf, length + 1)
+            title = tbuf.value.strip()
+            if normalize_window_query(title) != "qq":
+                return True
+            rc = wintypes.RECT()
+            w_rect: tuple[int, int, int, int] | None = None
+            if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                if (rc.right - rc.left) >= 200 and (rc.bottom - rc.top) >= 200:
+                    w_rect = (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+            if w_rect is None:
+                wp = _WINDOWPLACEMENT()
+                wp.length = ctypes.sizeof(_WINDOWPLACEMENT)
+                if user32.GetWindowPlacement(hwnd, ctypes.byref(wp)):
+                    nr = wp.rcNormalPosition
+                    if (nr.right - nr.left) >= 200 and (nr.bottom - nr.top) >= 200:
+                        w_rect = (int(nr.left), int(nr.top), int(nr.right), int(nr.bottom))
+            if w_rect is None:
+                return True
+            found.append(
+                WindowInfo(
+                    hwnd=int(hwnd),
+                    title=title,
+                    process="QQ.exe",
+                    pid=int(pid.value),
+                    minimized=bool(user32.IsIconic(hwnd)),
+                    maximized=bool(user32.IsZoomed(hwnd)),
+                    rect=w_rect,
+                )
+            )
+            return True
+
+        user32.EnumWindows(enum_proc_t(_callback), 0)
+        if not found:
+            return None
+        found.sort(key=lambda w: -w.area)
+        return found[0]
 
     def is_process_running(self, query: str) -> bool:
         """Return True if a running OS process matches query or its known aliases."""

@@ -14,6 +14,8 @@ from jarvis.gui_agent.sensing.screen_sensor import ScreenSensor
 from jarvis.os_control.desktop import (
     ADMIN_ELEVATION_ERROR,
     DesktopController,
+    QQ_TRAY_HIDDEN_ERROR,
+    WindowInfo,
     _win32_get_clipboard,
     _win32_set_clipboard,
     is_window_elevated_above_current,
@@ -89,6 +91,17 @@ class FileDesktopAdapter:
                     error=f"{name}已在运行但无法置顶（可能以管理员权限运行）：{msg_f}",
                 )
 
+        if existing is None and name.lower() in ("qq", "qqnt", "腾讯qq") and hasattr(self.desktop, "find_hidden_qq_main_window"):
+            hidden_qq = self.desktop.find_hidden_qq_main_window()
+            if isinstance(hidden_qq, WindowInfo) or (isinstance(getattr(hidden_qq, "hwnd", None), int) and hidden_qq.hwnd > 0):
+                return StepExecutionResult(
+                    ok=False,
+                    action="open_app",
+                    method_used="tray_guard",
+                    error=QQ_TRAY_HIDDEN_ERROR,
+                    data={"tray_hidden": True, "no_retry": True},
+                )
+
         ok, msg = self.launcher.launch(name)
         if not ok:
             return StepExecutionResult(ok=False, action="open_app", method_used="system_launcher", error=msg)
@@ -154,6 +167,16 @@ class FileDesktopAdapter:
                     action="open_app",
                     method_used="focus_existing",
                     error=f"{name}已在运行但无法置顶（可能以管理员权限运行）：{msg_f}",
+                )
+        if existing is None and name.lower() in ("qq", "qqnt", "腾讯qq") and hasattr(self.desktop, "find_hidden_qq_main_window"):
+            hidden_qq = self.desktop.find_hidden_qq_main_window()
+            if isinstance(hidden_qq, WindowInfo) or (isinstance(getattr(hidden_qq, "hwnd", None), int) and hidden_qq.hwnd > 0):
+                return StepExecutionResult(
+                    ok=False,
+                    action="open_app",
+                    method_used="tray_guard",
+                    error=QQ_TRAY_HIDDEN_ERROR,
+                    data={"tray_hidden": True, "no_retry": True},
                 )
         ok, msg = self.launcher.launch(name)
         if ok:

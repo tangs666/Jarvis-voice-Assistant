@@ -113,10 +113,13 @@ class ActionVerifier:
                         should_retry=False,
                         observed_summary=obs_summary,
                     )
+                no_retry = bool(result.data.get("no_retry")) or any(
+                    k in (result.error or "") for k in ("收在托盘里", "停在登录窗口", "会话没切换过去")
+                )
                 return VerificationResult(
                     passed=False,
                     reason=result.error or "草稿填入失败",
-                    should_retry=can_retry,
+                    should_retry=False if no_retry else can_retry,
                     observed_summary=obs_summary,
                 )
             if not bool(result.data.get("verified")):
@@ -156,8 +159,12 @@ class ActionVerifier:
                 )
 
         if not result.ok:
+            no_retry = bool(result.data.get("no_retry")) or any(
+                k in (result.error or "") for k in ("收在托盘里", "停在登录窗口", "会话没切换过去")
+            )
             if (
-                action.action == ActionType.WAIT
+                no_retry
+                or action.action == ActionType.WAIT
                 or "等待超时" in result.error
                 or "请告诉我安装路径" in result.error
                 or "管理员权限开的" in result.error

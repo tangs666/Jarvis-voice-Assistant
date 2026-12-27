@@ -589,12 +589,30 @@ class AudioRecorder:
             return True
         return is_interrupt_only_command(text, self.config.interrupt_keywords)
 
+    def _is_probe_stop_echo(self, text: str) -> bool:
+        """Return True when a probe stop keyword is likely echoing the currently playing TTS text."""
+        if not getattr(self.config, "echo_suppression_enabled", True):
+            return False
+        ref = self._playback_text()
+        if not ref:
+            return False
+        thr = float(getattr(self.config, "echo_similarity_threshold", 0.80))
+        return _echo_overlap_score(text, ref) >= thr
+
     def _evaluate_probe_partial(self, partial: str, *, rms: float = 0.0, dynamic_thr: float = 0.0) -> str | None:
         """Return confirmed interrupt reason ('voice_keyword:...' or 'voice_barge_in') or None."""
         cleaned = (partial or "").strip()
         if not cleaned:
             return None
         if self._is_strong_probe_stop(cleaned):
+            if not self._playback_capture_active and self._is_probe_stop_echo(cleaned):
+                if self._on_log:
+                    self._on_log(
+                        f"忽略播报期强词回声: text={cleaned[:16]} rms={rms:.4f} thr={dynamic_thr:.4f} "
+                        f"ref={self._playback_text()[:24]}",
+                        "INFO",
+                    )
+                return None
             if self._on_log:
                 self._on_log(
                     f"打断确认（强词）: text={cleaned[:16]} rms={rms:.4f} thr={dynamic_thr:.4f}",
@@ -692,10 +710,17 @@ class AudioRecorder:
         if self.asr.supports_streaming_partial:
             partial = self._asr_feed_partial(frame, channel="probe")
             if self._is_strong_probe_stop(partial):
-                self._playback_capture_active = True
-                self._confirm_playback_barge(f"voice_keyword:{partial}")
-                return True
-            if echo_guard and partial:
+                if not echo_guard or not self._is_probe_stop_echo(partial):
+                    self._playback_capture_active = True
+                    self._confirm_playback_barge(f"voice_keyword:{partial}")
+                    return True
+                if self._on_log:
+                    self._on_log(
+                        f"播报期强词命中回声（等待能量确认）: text={partial[:16]} rms={rms:.4f} "
+                        f"thr={dynamic_thr:.4f} ref={self._playback_text()[:24]}",
+                        "INFO",
+                    )
+            elif echo_guard and partial:
                 probe_reason = self._evaluate_probe_partial(partial, rms=rms, dynamic_thr=dynamic_thr)
                 if probe_reason is not None:
                     carry = list(self._barge_preroll) + list(self._barge_loud_buffer) + [frame.copy()]
@@ -723,9 +748,11 @@ class AudioRecorder:
                     self._playback_capture_active = True
 
                     if echo_guard:
-                        # Energy creates a silent candidate only; never show "正在确认你的插话..." or
-                        # invoke on_barge_in until probe text passes non-echo + stability checks.
-                        if self._on_log:
+                        if partial and self._is_strong_probe_stop(partial):
+                            self._confirm_playback_barge(f"voice_keyword:{partial}")
+                        elif self._on_log:
+                            # Energy creates a silent candidate only; never show "正在确认你的插话..." or
+                            # invoke on_barge_in until probe text passes non-echo + stability checks.
                             playback_ref = self._playback_text()
                             self._on_log(
                                 f"播报期能量候选（静默等待确认）: rms={rms:.4f} thr={dynamic_thr:.4f} "

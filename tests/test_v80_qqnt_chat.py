@@ -104,7 +104,10 @@ async def test_opaque_uia_contact_selection_stages() -> None:
         patch("jarvis.gui_agent.executor.chat_adapter.inspect_chat_window") as mock_insp,
         patch("jarvis.gui_agent.executor.chat_adapter.find_sidebar_contact_ocr", return_value=[("我的手机", (260, 320)), ("群聊", (260, 400))]),
     ):
-        mock_insp.return_value = MagicMock(chat_partner="其他群")
+        mock_insp.side_effect = [
+            MagicMock(chat_partner="其他群", is_login_window=False),
+            MagicMock(chat_partner="我的手机", input_box_xy=(900, 760), is_login_window=False),
+        ]
         ok, hit, ambig, _err = await adapter._select_contact_opaque_uia(
             desktop.find_window.return_value,
             MagicMock(label="QQ"),
@@ -127,7 +130,10 @@ async def test_opaque_uia_contact_selection_stages() -> None:
             ],
         ),
     ):
-        mock_insp.return_value = MagicMock(chat_partner="其他群")
+        mock_insp.side_effect = [
+            MagicMock(chat_partner="其他群", is_login_window=False),
+            MagicMock(chat_partner="我的手机", input_box_xy=(900, 760), is_login_window=False),
+        ]
         ok, hit, ambig, _err = await adapter._select_contact_opaque_uia(
             desktop.find_window.return_value,
             MagicMock(label="QQ"),

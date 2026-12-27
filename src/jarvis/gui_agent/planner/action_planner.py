@@ -69,18 +69,28 @@ _VIDEO_PAUSE_RE = re.compile(r"^(?:暂停|继续播放|播放|暂停播放|恢�
 
 # Unified 5 chat apps: ALWAYS draft-only (NEVER auto-send!)
 _CHAT_APPS_PAT = r"微信|wechat|weixin|qq|钉钉|dingtalk|飞书|feishu|企业微信|wxwork"
+_CHAT_WIN_NOUN_PAT = r"(?:聊天页面|聊天窗口|聊天框|聊天界面|聊天页|对话框|会话框|输入框|页面|窗口)"
+_CHAT_CURRENT_MOD_PAT = r"(?:当前|目前|现在|这个|那个)(?:已?打开|正?打开|激活|所在)?(?:的)?\s*(?:这个|那个)?"
+_CURRENT_CONTACT_NOISE_RE = re.compile(
+    r"(当前|目前|现在|这个|那个|聊天框|聊天窗口|聊天页面|聊天界面|聊天页|对话框|会话框|输入框)"
+)
 _CHAT_CURRENT_WINDOW_RE = re.compile(
     rf"^(?:请你?|麻烦你?)?(?:帮我|给我)?"
     rf"(?:"
-    rf"(?:(?:打开|切到|在|开)?\s*(?P<app1>{_CHAT_APPS_PAT})?\s*(?:软件|客户端)?[，,、\s]*(?:并|然后|再)?\s*)?"
-    rf"(?:在|到|开在)\s*(?:当前|目前(?:这个|那个)?|现在(?:这个|那个)?|这个|那个)(?:的)?\s*"
-    rf"(?P<app2>{_CHAT_APPS_PAT})?\s*(?:软件|客户端)?\s*"
-    rf"(?:聊天页面|聊天窗口|聊天框|聊天页|对话框|输入框|页面|窗口)(?:里|中|上)?[，,、\s]*"
-    rf"|"
-    rf"(?:在|到)?\s*(?P<app3>{_CHAT_APPS_PAT})\s*(?:当前|目前|现在)(?:的)?\s*"
-    rf"(?:聊天页面|聊天窗口|聊天框|聊天页|对话框|输入框|页面|窗口)(?:里|中|上)?[，,、\s]*"
-    rf")"
+    rf"(?:(?:打开|切到|在|开)\s*(?P<app1>{_CHAT_APPS_PAT})\s*(?:软件|客户端)?[，,、\s]*(?:并|然后|再)?\s*)?"
+    rf"(?:在|到|开在|往|向|朝|对|给)?\s*{_CHAT_CURRENT_MOD_PAT}\s*"
+    rf"(?P<app2>{_CHAT_APPS_PAT})?\s*(?:软件|客户端)?(?:的)?\s*"
+    rf"{_CHAT_WIN_NOUN_PAT}(?:里|中|上|内|里面|当中)?[，,、\s]*"
     rf"(?:输入|填入|填上?|写上?|打上?|发送|发一条(?:消息)?|发消息|发)\s*(?:文字|消息|内容)?(?:[，,：:]\s*)?"
+    rf"|"
+    rf"(?:在|到|往|向|朝|对|给)?\s*(?P<app3>{_CHAT_APPS_PAT})\s*(?:软件|客户端)?(?:的)?\s*"
+    rf"{_CHAT_CURRENT_MOD_PAT}\s*"
+    rf"{_CHAT_WIN_NOUN_PAT}(?:里|中|上|内|里面|当中)?[，,、\s]*"
+    rf"(?:输入|填入|填上?|写上?|打上?|发送|发一条(?:消息)?|发消息|发)\s*(?:文字|消息|内容)?(?:[，,：:]\s*)?"
+    rf"|"
+    rf"(?:在|往|向|给)\s*(?P<app4>{_CHAT_APPS_PAT})\s*(?:软件|客户端)?(?:里|中|内)[，,、\s]*"
+    rf"(?:输入|填入|填上?|写上?|打上?)\s*(?:文字|消息|内容)?(?:[，,：:]\s*)?"
+    rf")"
     rf"[「\"“']?(?P<msg>.+?)[」\"”']?[。！!？?]*$",
     re.IGNORECASE,
 )
@@ -146,6 +156,39 @@ def _strip_no_send(msg: str) -> str:
     return re.sub(r"[，,、\s]*(?:但是|但|先)?(?:不发送|不要发送|不要发|别发|先别发|只输入).*$", "", msg).strip(" 「」\"“”'。！!")
 
 
+def _clean_chat_contact(raw_contact: str) -> str:
+    """Clean extracted contact and wipe deictic 'current chat box' stopwords to ''."""
+    cleaned = (raw_contact or "").strip(" 「」\"“”'，,的聊天框对话框里中内")
+    if not cleaned:
+        return ""
+    if _CURRENT_CONTACT_NOISE_RE.search(cleaned):
+        return ""
+    return cleaned
+
+
+def _detect_chat_app_from_window(win: Any) -> str:
+    """Detect canonical chat app from a ScreenObservation active_window meta object."""
+    if win is None:
+        return ""
+    title = str(getattr(win, "title", "") or "").lower()
+    proc = str(getattr(win, "process", "") or "").lower()
+    hay = f"{title} {proc}"
+    for canonical, aliases in (
+        ("微信", ("微信", "wechat", "weixin")),
+        ("企业微信", ("企业微信", "wxwork", "wecom")),
+        ("qq", ("qq.exe", "qqnt", "腾讯qq", "qq")),
+        ("钉钉", ("钉钉", "dingtalk")),
+        ("飞书", ("飞书", "feishu", "lark")),
+    ):
+        for a in aliases:
+            if a == "qq":
+                if proc.removesuffix(".exe") == "qq" or title == "qq" or re.search(r"\bqq\b", hay):
+                    return canonical
+            elif a in hay:
+                return canonical
+    return ""
+
+
 def _norm_chat_app(raw: str) -> str:
     low = (raw or "").strip().lower()
     if low in ("微信", "wechat", "weixin"):
@@ -199,12 +242,34 @@ def _normalize_goal_text(text: str) -> str:
     return s
 
 
+_GENERIC_VIDEO_QUERIES = frozenset({"视频", "内容", "结果", "东西"})
+
+
 def _clean_video_query(raw: str) -> str:
     q = (raw or "").strip().strip(" 「」\"“”'。！？，,.!?、；;")
-    q = re.sub(r"^(?:结果|一下|随便的|随便|一个|个|一些|关于|打开|开|去|帮我|给我|的)+", "", q).strip()
-    stripped_tail = re.sub(r"(?:的视频|视频|内容|结果|吧|啊|呢|呀|哦)+$", "", q).strip(" 「」\"“”'。！？，,.!?、；;")
-    if stripped_tail:
-        q = stripped_tail
+    q = re.sub(r"[吧啊呢呀哦]+$", "", q).strip(" 「」\"“”'。！？，,.!?、；;")
+    if not q:
+        return ""
+    m_verb_fill = re.match(r"^(?:结果|一下)\s*(.+)$", q)
+    if m_verb_fill:
+        cand = m_verb_fill.group(1).strip()
+        if cand and cand not in _GENERIC_VIDEO_QUERIES:
+            q = cand
+    m_lead_fill = re.match(r"^(?:随便的|随便|一个|个|一些|关于|打开|开|去|帮我|给我|的)+\s*(.+)$", q)
+    if m_lead_fill:
+        lead = q[: m_lead_fill.start(1)]
+        cand = m_lead_fill.group(1).strip()
+        cand_no_tail = re.sub(r"(?:的视频|的内容|的结果|视频|内容|结果)$", "", cand).strip()
+        if (
+            cand_no_tail
+            and cand_no_tail not in _GENERIC_VIDEO_QUERIES
+            and not (lead.strip() in ("一个", "个") and cand.startswith("人"))
+        ):
+            q = cand_no_tail
+    else:
+        stripped_tail = re.sub(r"(?:的视频|视频|内容|结果)$", "", q).strip(" 「」\"“”'。！？，,.!?、；;")
+        if stripped_tail and stripped_tail not in _GENERIC_VIDEO_QUERIES:
+            q = stripped_tail
     return q.strip()
 
 
@@ -363,6 +428,10 @@ class ActionPlanner:
             s = step
             if not allow_chat_send and s.action == ActionType.CHAT_SEND:
                 s = GUIAction(action=ActionType.ASK_USER, question="要发送这条消息吗？", options=["发送", "取消"])
+            if s.action == ActionType.CHAT_DRAFT and s.contact:
+                clean_c = _clean_chat_contact(s.contact)
+                if clean_c != s.contact:
+                    s = s.model_copy(update={"contact": clean_c})
             if s.action in (
                 ActionType.FOCUS_WINDOW,
                 ActionType.OPEN_APP,
@@ -443,7 +512,13 @@ class ActionPlanner:
         safe_steps = self._sanitize_plan(goal, steps, allow_chat_send=allow_chat_send)
         return ActionPlan(goal=goal, steps=safe_steps, source="deterministic", browser_mode=browser_mode)  # type: ignore[arg-type]
 
-    def parse_fast_plan(self, user_text: str, *, has_active_draft: bool = False) -> ActionPlan | None:
+    def parse_fast_plan(
+        self,
+        user_text: str,
+        *,
+        has_active_draft: bool = False,
+        observation: ScreenObservation | None = None,
+    ) -> ActionPlan | None:
         raw = (user_text or "").strip()
         if not raw:
             return None
@@ -470,8 +545,21 @@ class ActionPlanner:
         # Current open chat window draft (ALWAYS contact="", NEVER auto-send!)
         m_cur_chat = _CHAT_CURRENT_WINDOW_RE.match(raw) or _CHAT_CURRENT_WINDOW_RE.match(norm_raw)
         if m_cur_chat:
-            app_raw = (m_cur_chat.group("app1") or m_cur_chat.group("app2") or m_cur_chat.group("app3") or "").strip()
+            app_raw = (
+                m_cur_chat.group("app1")
+                or m_cur_chat.group("app2")
+                or m_cur_chat.group("app3")
+                or m_cur_chat.group("app4")
+                or ""
+            ).strip()
             app = _norm_chat_app(app_raw) if app_raw else ""
+            if not app and observation is not None and observation.active_window is not None:
+                aw = observation.active_window
+                if aw.hwnd or aw.title or aw.process:
+                    detected = _detect_chat_app_from_window(aw)
+                    if not detected:
+                        return None
+                    app = detected
             msg = _strip_no_send(re.sub(r"[，,、\s]*(?:并|然后|再)?(?:发送|发出去|发过去)$", "", m_cur_chat.group("msg")).strip())
             if msg:
                 return self._build_fast_plan(
@@ -484,7 +572,7 @@ class ActionPlanner:
         m_chat = _CHAT_DRAFT_RE.match(raw) or _CHAT_GIVE_DRAFT_RE.match(raw)
         if m_chat:
             app = _norm_chat_app(m_chat.group(1))
-            contact = m_chat.group(2).strip(" 「」\"“”'，,的聊天框对话框里中")
+            contact = _clean_chat_contact(m_chat.group(2))
             msg = _strip_no_send(re.sub(r"[，,、\s]*(?:并|然后|再)?(?:发送|发出去|发过去)$", "", m_chat.group(3)).strip())
             if msg:
                 return self._build_fast_plan(
@@ -498,9 +586,9 @@ class ActionPlanner:
         if m_sel:
             app_raw = (m_sel.group(1) or "").strip()
             app = _norm_chat_app(app_raw) if app_raw else ""
-            contact = m_sel.group(2).strip(" 「」\"“”'，,的聊天框对话框里中")
+            contact = _clean_chat_contact(m_sel.group(2))
             msg = _strip_no_send(re.sub(r"[，,、\s]*(?:并|然后|再)?(?:发送|发出去|发过去)$", "", m_sel.group(3)).strip())
-            if contact and msg:
+            if msg and (contact or app or _CURRENT_CONTACT_NOISE_RE.search(m_sel.group(2) or "")):
                 return self._build_fast_plan(
                     raw,
                     [GUIAction(action=ActionType.CHAT_DRAFT, app=app, contact=contact, text=msg)],
@@ -650,7 +738,7 @@ class ActionPlanner:
         has_active_draft: bool = False,
         token: CancellationToken | None = None,
     ) -> ActionPlan:
-        fast = self.parse_fast_plan(user_text, has_active_draft=has_active_draft)
+        fast = self.parse_fast_plan(user_text, has_active_draft=has_active_draft, observation=observation)
         if fast is not None:
             allow_send = bool(has_active_draft and len(fast.steps) == 1 and fast.steps[0].action == ActionType.CHAT_SEND)
             return fast.model_copy(

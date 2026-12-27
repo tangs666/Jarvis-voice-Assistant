@@ -21,7 +21,36 @@ _OCR_SCRIPT_PATH = Path(__file__).resolve().parent / "_winrt_ocr.ps1"
 _CJK_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
 _CJK_PUNCT_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[，。！？：；（）、（）])|(?<=[，。！？：；（）、（）])\s+(?=[\u4e00-\u9fff])")
 _SEND_BTN_RE = re.compile(r"发送(?:\s*\(\s*S\s*\))?|Send", re.IGNORECASE)
+_STRONG_LOGIN_ANCHOR_RE = re.compile(r"(自动登录|注册账号|其他登录方式|扫码登录)")
+_BARE_LOGIN_RE = re.compile(r"登录")
 _SEARCH_BOX_RE = re.compile(r"(搜索|search)", re.IGNORECASE)
+
+
+def _is_login_window_size(rect: tuple[int, int, int, int], scale: tuple[float, float] = (1.0, 1.0)) -> bool:
+    """Return True when window dimensions match a compact login dialog (e.g. QQNT 960x636 / 640x424)."""
+    w = max(0, int(rect[2]) - int(rect[0]))
+    h = max(0, int(rect[3]) - int(rect[1]))
+    sx, sy = scale
+    if sx > 1.05 or sy > 1.05:
+        lw = w / max(0.5, sx)
+        lh = h / max(0.5, sy)
+    else:
+        lw = float(w)
+        lh = float(h)
+    return 240.0 <= lw <= 1080.0 and 300.0 <= lh <= 780.0
+
+
+def _matches_login_window_ocr(
+    lines: list[OCRLine],
+    rect: tuple[int, int, int, int],
+    scale: tuple[float, float] = (1.0, 1.0),
+) -> bool:
+    """Require either a strong login anchor OR bare '登录' inside a compact login-sized window."""
+    if not lines:
+        return False
+    if any(_STRONG_LOGIN_ANCHOR_RE.search(ln.text) for ln in lines):
+        return True
+    return _is_login_window_size(rect, scale) and any(_BARE_LOGIN_RE.search(ln.text) for ln in lines)
 _CHROME_NOISE_RE = re.compile(
     r"^(qq|微信|wechat|weixin|搜索|消息|联系人|动态|频道|发现|设置|最小化|最大化|关闭|导入手机相册|[\d:\-\/\.\s]+)$",
     re.IGNORECASE,
@@ -47,6 +76,7 @@ class ChatWindowContext:
     has_open_chat: bool = False
     send_button_xy: tuple[int, int] | None = None
     input_box_xy: tuple[int, int] | None = None
+    is_login_window: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -57,6 +87,7 @@ class ChatWindowContext:
             "has_open_chat": self.has_open_chat,
             "send_button_xy": list(self.send_button_xy) if self.send_button_xy else None,
             "input_box_xy": list(self.input_box_xy) if self.input_box_xy else None,
+            "is_login_window": self.is_login_window,
         }
 
 
@@ -215,6 +246,17 @@ def _parse_chat_context_from_ocr(
 
     # Prefer the lowest/rightmost "发送" / "发送(S)" button
     send_candidates = [ln for ln in bottom_lines if _SEND_BTN_RE.search(ln.text)]
+    if not send_candidates and _matches_login_window_ocr([*bottom_lines, *header_lines], rect, scale):
+        return ChatWindowContext(
+            app=app_label,
+            hwnd=hwnd,
+            rect=rect,
+            chat_partner="",
+            has_open_chat=False,
+            send_button_xy=None,
+            input_box_xy=None,
+            is_login_window=True,
+        )
     if send_candidates:
         send_candidates.sort(key=lambda ln: (ln.y, ln.x), reverse=True)
         btn = send_candidates[0]
@@ -253,6 +295,13 @@ def _parse_chat_context_from_ocr(
 
 def capture_window_image(hwnd: int) -> tuple[Image.Image | None, tuple[int, int, int, int], tuple[float, float]]:
     """Capture a window's real pixels using PrintWindow(PW_RENDERFULLCONTENT=2), falling back to ImageGrab."""
+    if sys.platform == "win32":
+        try:
+            from jarvis.gui_agent.sensing.screen_sensor import enable_dpi_awareness
+
+            enable_dpi_awareness()
+        except Exception:
+            pass
     rect = _get_window_rect(hwnd)
     if rect is None:
         return None, (0, 0, 0, 0), (1.0, 1.0)
@@ -470,6 +519,7 @@ def inspect_chat_window(hwnd: int, app_label: str = "QQ") -> ChatWindowContext:
     bx0_px = max(0, int(round((bx0_log - left) * sx)))
     by0_px = max(0, int(round((by0_log - top) * sy)))
     bottom_lines: list[OCRLine] = []
+    inv_lines: list[OCRLine] = []
     if pw - bx0_px > 20 and ph - by0_px > 20:
         b_img = win_img.crop((bx0_px, by0_px, pw, ph))
         bottom_lines = ocr_pil_image(b_img, upscale=2.0)
@@ -489,6 +539,43 @@ def inspect_chat_window(hwnd: int, app_label: str = "QQ") -> ChatWindowContext:
         h_img = win_img.crop((hx0_px, hy0_px, hx1_px, hy1_px))
         header_lines = ocr_pil_image(h_img, upscale=1.8)
 
+    # Guard against QQ/WeChat login windows before ANY pill fallback:
+    # QQNT 960x636 login window places the blue '登录' button & '自动登录' checkbox around y=45%..95%.
+    if not any(_SEND_BTN_RE.search(ln.text) for ln in bottom_lines):
+        probe_lines = [*bottom_lines, *inv_lines, *header_lines]
+        if _matches_login_window_ocr(probe_lines, rect, (sx, sy)):
+            return ChatWindowContext(
+                app=app_label,
+                hwnd=hwnd,
+                rect=rect,
+                chat_partner="",
+                has_open_chat=False,
+                send_button_xy=None,
+                input_box_xy=None,
+                is_login_window=True,
+            )
+        lx0_px = max(0, int(round(pw * 0.15)))
+        lx1_px = max(lx0_px + 40, int(round(pw * 0.85)))
+        ly0_px = max(0, int(round(ph * 0.45)))
+        ly1_px = max(ly0_px + 40, int(round(ph * 0.98)))
+        if lx1_px - lx0_px > 40 and ly1_px - ly0_px > 40:
+            login_crop = win_img.crop((lx0_px, ly0_px, lx1_px, ly1_px))
+            login_lines = ocr_pil_image(login_crop, upscale=1.6)
+            if not _matches_login_window_ocr(login_lines, rect, (sx, sy)):
+                login_inv = ocr_pil_image(ImageOps.invert(login_crop.convert("RGB")), upscale=1.6)
+                login_lines.extend(login_inv)
+            if _matches_login_window_ocr(login_lines, rect, (sx, sy)):
+                return ChatWindowContext(
+                    app=app_label,
+                    hwnd=hwnd,
+                    rect=rect,
+                    chat_partner="",
+                    has_open_chat=False,
+                    send_button_xy=None,
+                    input_box_xy=None,
+                    is_login_window=True,
+                )
+
     ctx = _parse_chat_context_from_ocr(
         app_label,
         hwnd,
@@ -498,6 +585,8 @@ def inspect_chat_window(hwnd: int, app_label: str = "QQ") -> ChatWindowContext:
         header_lines,
         scale=(sx, sy),
     )
+    if ctx.is_login_window:
+        return ctx
     if ctx.send_button_xy is None or ctx.input_box_xy is None:
         pill = _detect_send_button_pill(win_img, rect, scale=(sx, sy))
         if pill is not None:

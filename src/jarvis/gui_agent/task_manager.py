@@ -856,6 +856,8 @@ class GUITaskManager:
     async def _run_steps_plan(self, plan: ActionPlan, *, external_token: CancellationToken | None = None) -> str:
         self.emergency_stop.reset()
         self._clear_speech_hold()
+        if hasattr(self.executor, "reset_task_state"):
+            self.executor.reset_task_state()
         self._pending_confirm_remaining_steps = []
         self._pending_confirm_record = None
         self._pending_confirm_browser_mode = "daily"
@@ -871,6 +873,8 @@ class GUITaskManager:
     async def run_goal(self, goal: str, *, external_token: CancellationToken | None = None) -> str:
         self.emergency_stop.reset()
         self._clear_speech_hold()
+        if hasattr(self.executor, "reset_task_state"):
+            self.executor.reset_task_state()
         self._pending_confirm_remaining_steps = []
         self._pending_confirm_record = None
         self._pending_confirm_browser_mode = "daily"

@@ -20,7 +20,7 @@ from jarvis.gui_agent.executor import (
     FileDesktopAdapter,
     VideoAdapter,
 )
-from jarvis.gui_agent.models import ActionPlan, ActionType, GUIAction, ScreenObservation, WindowMeta
+from jarvis.gui_agent.models import ActionPlan, ActionType, GUIAction, ScreenObservation, UIElementInfo, WindowMeta
 from jarvis.gui_agent.safety import AppWhitelistGuard, EmergencyStopController
 from jarvis.gui_agent.task_manager import GUITaskManager
 
@@ -96,6 +96,9 @@ async def test_case_01_browser_bilibili_search_vivo(tmp_path: Path) -> None:
         return True, "ok"
 
     desktop.send_hotkey.side_effect = _hk
+    _sensor.read_uia_controls.return_value = [
+        UIElementInfo(name="张三", control_type="ListItemControl", rect=(20, 140, 200, 180)),
+    ]
     with (
         patch("jarvis.gui_agent.executor.browser_adapter._win32_get_clipboard", side_effect=lambda: clip[0]),
         patch("jarvis.gui_agent.executor.browser_adapter._win32_set_clipboard", side_effect=lambda v: (clip.__setitem__(0, v) or True)),
@@ -119,6 +122,9 @@ async def test_case_02_and_03_wechat_draft_then_confirm_send(tmp_path: Path) -> 
         return True, "ok"
 
     desktop.send_hotkey.side_effect = _hk
+    _sensor.read_uia_controls.return_value = [
+        UIElementInfo(name="张三", control_type="ListItemControl", rect=(20, 140, 200, 180)),
+    ]
     with (
         patch("jarvis.gui_agent.executor.chat_adapter._win32_get_clipboard", return_value=""),
         patch("jarvis.gui_agent.executor.chat_adapter._win32_set_clipboard", return_value=True),
@@ -146,6 +152,9 @@ async def test_case_04_qq_draft_then_clear(tmp_path: Path) -> None:
     tm, desktop, _sensor, _cdp = _build_harness(tmp_path)
     hotkeys: list[str] = []
     desktop.send_hotkey.side_effect = lambda k: (hotkeys.append(k) or (True, "ok"))
+    _sensor.read_uia_controls.return_value = [
+        UIElementInfo(name="李四", control_type="ListItemControl", rect=(20, 140, 200, 180)),
+    ]
 
     with (
         patch("jarvis.gui_agent.executor.chat_adapter._win32_get_clipboard", return_value=""),

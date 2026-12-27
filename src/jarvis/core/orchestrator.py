@@ -807,7 +807,7 @@ class JarvisOrchestrator:
                     is_real_desktop
                     and self._pending_chat is None
                     and not is_legacy_mock_llm
-                    and (is_fast_gui or is_ctrl_gui)
+                    and (is_fast_gui or is_ctrl_gui or is_gui_agent_intent(user_text))
                 )
             ):
                 reply = await self.gui_agent.handle_user_input(user_text, token=token)

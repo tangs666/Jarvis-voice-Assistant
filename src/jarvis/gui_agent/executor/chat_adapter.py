@@ -23,6 +23,8 @@ from jarvis.gui_agent.safety import is_chat_app_window
 from jarvis.gui_agent.sensing.screen_sensor import ScreenSensor
 from jarvis.os_control.desktop import (
     DesktopController,
+    QQ_TRAY_HIDDEN_ERROR,
+    WindowInfo,
     _win32_get_clipboard,
     _win32_restore_clipboard_formats,
     _win32_set_clipboard,
@@ -161,6 +163,36 @@ def fuzzy_match_contact(query: str, candidates: list[str]) -> str | None:
     return None
 
 
+def _login_window_error(spec: ChatAppSpec) -> str:
+    return f"{spec.label} 停在登录窗口，还没进到已登录的聊天界面"
+
+
+def _is_real_hidden_window(obj: Any) -> bool:
+    if isinstance(obj, WindowInfo):
+        return bool(obj.hwnd)
+    hwnd = getattr(obj, "hwnd", None)
+    return isinstance(hwnd, int) and hwnd > 0
+
+
+def _is_login_ctx(ctx: Any) -> bool:
+    return getattr(ctx, "is_login_window", False) is True
+
+
+def _partner_matches_target(observed_partner: str, target_query: str, matched_label: str = "") -> bool:
+    """Verify the active chat header actually switched to the intended contact (e.g. '我的Pad' != '我的手机')."""
+    obs = (observed_partner or "").strip()
+    if not obs:
+        return False
+    if match_contact_strict(target_query, [obs])[0] is not None:
+        return True
+    if matched_label and match_contact_strict(matched_label, [obs])[0] is not None:
+        return True
+    target_low = (matched_label or target_query or "").strip().lower()
+    if len(obs) >= 3 and target_low and obs.lower() in target_low:
+        return True
+    return False
+
+
 class ChatAdapter:
     """Drives all 5 supported chat apps via one unified flow.
 
@@ -184,6 +216,11 @@ class ChatAdapter:
     async def _ensure_focused(self, spec: ChatAppSpec, token: CancellationToken | None = None) -> tuple[Any, str]:
         win = self.desktop.find_window(spec.canonical)
         if win is None:
+            if spec.canonical == "qq" and hasattr(self.desktop, "find_hidden_qq_main_window"):
+                hidden_qq = self.desktop.find_hidden_qq_main_window()
+                if _is_real_hidden_window(hidden_qq):
+                    # NEVER Popen(QQ.exe) or ShowWindow on a hidden tray QQNT window!
+                    return None, QQ_TRAY_HIDDEN_ERROR
             ok_l, msg_l = self.launcher.launch(spec.canonical)
             if not ok_l:
                 return None, msg_l if "请告诉我安装路径" in msg_l else f"没找到{spec.label}，请告诉我安装路径"
@@ -287,13 +324,15 @@ class ChatAdapter:
         # Stage 0: Already chatting with target contact?
         self._last_stage0_ctx = None
         ctx0 = await asyncio.to_thread(inspect_chat_window, win.hwnd, spec.label)
-        if ctx0.chat_partner:
+        if _is_login_ctx(ctx0):
+            return False, None, [], _login_window_error(spec)
+        if getattr(ctx0, "chat_partner", ""):
             hit0, _ = match_contact_strict(contact_q, [ctx0.chat_partner])
             if hit0 is not None:
                 self._last_stage0_ctx = ctx0
                 return True, hit0, [], ""
 
-        # Stage 1: Visible left sidebar contact list (zero typing!)
+        # Stage 1: Visible left sidebar contact list (zero typing!) + post-click verification
         sidebar_items = await asyncio.to_thread(find_sidebar_contact_ocr, win.hwnd)
         if sidebar_items:
             names = [txt for txt, _xy in sidebar_items]
@@ -303,10 +342,32 @@ class ChatAdapter:
             if hit1 is not None:
                 xy = next(xy for txt, xy in sidebar_items if txt == hit1)
                 self.desktop.mouse_action("click", x=xy[0], y=xy[1])
-                await cancellable_sleep(0.45, token=token)
-                return True, hit1, [], ""
+                if not await cancellable_sleep(0.45, token=token):
+                    return False, None, [], "已暂停"
+                ctx1 = await asyncio.to_thread(inspect_chat_window, win.hwnd, spec.label)
+                if _is_login_ctx(ctx1):
+                    return False, None, [], _login_window_error(spec)
+                if _partner_matches_target(getattr(ctx1, "chat_partner", ""), contact_q, hit1):
+                    self._last_stage0_ctx = ctx1
+                    return True, hit1, [], ""
+                # Retry click once (re-focusing if foreground drifted)
+                if self._is_real_hwnd(win.hwnd) and int(ctypes.windll.user32.GetForegroundWindow()) != int(win.hwnd):
+                    self.desktop.focus_window(spec.canonical)
+                    await cancellable_sleep(0.2, token=token)
+                self.desktop.mouse_action("click", x=xy[0], y=xy[1])
+                if not await cancellable_sleep(0.55, token=token):
+                    return False, None, [], "已暂停"
+                ctx1_r = await asyncio.to_thread(inspect_chat_window, win.hwnd, spec.label)
+                if _is_login_ctx(ctx1_r):
+                    return False, None, [], _login_window_error(spec)
+                if _partner_matches_target(getattr(ctx1_r, "chat_partner", ""), contact_q, hit1):
+                    self._last_stage0_ctx = ctx1_r
+                    return True, hit1, [], ""
+                if self._find_detached_chat_window(spec, contact_q) is not None:
+                    return True, hit1, [], ""
+                return False, None, [], f"点了联系人「{hit1}」但会话没切换过去"
 
-        # Stage 2: Click top-left OCR'd '搜索' box -> paste -> OCR dropdown -> click unique match
+        # Stage 2: Click top-left OCR'd '搜索' box -> paste -> OCR dropdown -> click unique match + verify
         search_xy = await asyncio.to_thread(find_chat_search_box_ocr, win.hwnd)
         if search_xy is None:
             return False, None, [], f"未定位到{spec.label}顶部搜索框"
@@ -314,6 +375,7 @@ class ChatAdapter:
         if not await cancellable_sleep(0.3, token=token):
             return False, None, [], "已暂停"
         self.desktop.send_hotkey("ctrl+a")
+        self._clip_modified = True
         if not _win32_set_clipboard(contact_q):
             return False, None, [], "写入剪贴板失败"
         self.desktop.send_hotkey("ctrl+v")
@@ -335,8 +397,27 @@ class ChatAdapter:
         if hit2 is not None:
             xy2 = next(xy for txt, xy in dd_items if txt == hit2)
             self.desktop.mouse_action("click", x=xy2[0], y=xy2[1])
-            await cancellable_sleep(0.5, token=token)
-            return True, hit2, [], ""
+            if not await cancellable_sleep(0.5, token=token):
+                return False, None, [], "已暂停"
+            ctx2 = await asyncio.to_thread(inspect_chat_window, win.hwnd, spec.label)
+            if _is_login_ctx(ctx2):
+                return False, None, [], _login_window_error(spec)
+            if _partner_matches_target(getattr(ctx2, "chat_partner", ""), contact_q, hit2):
+                self._last_stage0_ctx = ctx2
+                return True, hit2, [], ""
+            # Retry dropdown click once
+            self.desktop.mouse_action("click", x=xy2[0], y=xy2[1])
+            if not await cancellable_sleep(0.55, token=token):
+                return False, None, [], "已暂停"
+            ctx2_r = await asyncio.to_thread(inspect_chat_window, win.hwnd, spec.label)
+            if _is_login_ctx(ctx2_r):
+                return False, None, [], _login_window_error(spec)
+            if _partner_matches_target(getattr(ctx2_r, "chat_partner", ""), contact_q, hit2):
+                self._last_stage0_ctx = ctx2_r
+                return True, hit2, [], ""
+            if self._find_detached_chat_window(spec, contact_q) is not None:
+                return True, hit2, [], ""
+            return False, None, [], f"点了联系人「{hit2}」但会话没切换过去"
 
         self.desktop.send_hotkey("escape")
         return False, None, [], f"在{spec.label}搜索结果中未找到「{contact_q}」"
@@ -501,10 +582,18 @@ class ChatAdapter:
         else:
             win, err = await self._ensure_focused(spec, token=token)
         if win is None:
-            return StepExecutionResult(ok=False, action="chat_draft", error=err)
+            is_tray = err == QQ_TRAY_HIDDEN_ERROR or "收在托盘里" in (err or "")
+            return StepExecutionResult(
+                ok=False,
+                action="chat_draft",
+                error=err,
+                data={"app": spec.label, "tray_hidden": is_tray, "no_retry": is_tray, "sent": False, "verified": False},
+            )
 
         prev_clip = _win32_get_clipboard()
         prev_formats = _win32_snapshot_clipboard_formats() if prev_clip is None else []
+        clip_modified = False
+        self._clip_modified = False
         matched_contact = win.title if used_detached else contact_q
         method_used = "uia_clipboard"
         input_xy: tuple[int, int] | None = None
@@ -532,12 +621,20 @@ class ChatAdapter:
                             data={"app": spec.label, "candidates": ambiguous[:5], "sent": False},
                         )
                     if not sel_ok:
+                        is_no_retry = any(k in (sel_err or "") for k in ("停在登录窗口", "会话没切换过去"))
                         return StepExecutionResult(
                             ok=False,
                             action="chat_draft",
                             method_used=method_used,
                             error=sel_err or f"未能在{spec.label}选中「{contact_q}」",
-                            data={"app": spec.label, "contact": contact_q, "sent": False, "verified": False},
+                            data={
+                                "app": spec.label,
+                                "contact": contact_q,
+                                "login_window": "停在登录窗口" in (sel_err or ""),
+                                "no_retry": is_no_retry,
+                                "sent": False,
+                                "verified": False,
+                            },
                         )
                     matched_contact = hit_name or contact_q
                 else:
@@ -549,6 +646,7 @@ class ChatAdapter:
                     if not ok_sb:
                         return StepExecutionResult(ok=False, action="chat_draft", error=sb_err, data={"sent": False, "verified": False})
                     self.desktop.send_hotkey("ctrl+a")
+                    clip_modified = True
                     if not _win32_set_clipboard(contact_q):
                         return StepExecutionResult(ok=False, action="chat_draft", error="写入剪贴板失败")
                     self.desktop.send_hotkey("ctrl+v")
@@ -568,11 +666,15 @@ class ChatAdapter:
                     if hit_name:
                         matched_contact = hit_name
                     else:
-                        # Re-verify search box focus right before Enter so we can NEVER send contact name into chat!
-                        ok_sb2, sb_err2 = self._verify_search_box_focused(win.hwnd)
-                        if not ok_sb2:
-                            return StepExecutionResult(ok=False, action="chat_draft", error=sb_err2, data={"sent": False, "verified": False})
-                        self.desktop.send_hotkey("enter")
+                        # Never press Enter inside draft_message(): avoid accidentally sending into chat!
+                        self.desktop.send_hotkey("escape")
+                        return StepExecutionResult(
+                            ok=False,
+                            action="chat_draft",
+                            method_used=method_used,
+                            error=f"在{spec.label}搜索结果中未找到「{contact_q}」，已取消（不使用回车）",
+                            data={"app": spec.label, "contact": contact_q, "sent": False, "verified": False},
+                        )
                     if not await cancellable_sleep(0.55, token=token):
                         return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
                 # Refresh window handle in case a detached chat window opened
@@ -592,6 +694,21 @@ class ChatAdapter:
                 if input_xy is None:
                     method_used = "ocr_clipboard"
                     ctx = await asyncio.to_thread(inspect_chat_window, win.hwnd, spec.label)
+                    if _is_login_ctx(ctx):
+                        return StepExecutionResult(
+                            ok=False,
+                            action="chat_draft",
+                            method_used=method_used,
+                            error=_login_window_error(spec),
+                            data={
+                                "app": spec.label,
+                                "contact": matched_contact,
+                                "login_window": True,
+                                "no_retry": True,
+                                "sent": False,
+                                "verified": False,
+                            },
+                        )
                     if ctx.input_box_xy is not None:
                         input_xy = ctx.input_box_xy
                     if not matched_contact and ctx.chat_partner:
@@ -636,6 +753,7 @@ class ChatAdapter:
                         error=str(in_res[1]) or "检测到敏感输入区域，请手动输入，程序不碰",
                     )
 
+            clip_modified = True
             if not _win32_set_clipboard(content):
                 return StepExecutionResult(ok=False, action="chat_draft", error="写入剪贴板失败")
             self.desktop.send_hotkey("ctrl+v")
@@ -643,16 +761,20 @@ class ChatAdapter:
                 return StepExecutionResult(ok=False, action="chat_draft", paused=True, error="已暂停")
 
             # Strict verification (UIA ValuePattern first, then OCR box check). NEVER press Enter!
+            obs_text = ""
             uia_val = self._read_focused_edit_value()
             if uia_val is not None and content in uia_val:
                 verified = True
+                obs_text = uia_val
             else:
-                verified, _ = await asyncio.to_thread(verify_input_box_contains, win.hwnd, input_xy, content)
+                verified, obs_text = await asyncio.to_thread(verify_input_box_contains, win.hwnd, input_xy, content)
         finally:
-            if prev_clip is not None:
-                _win32_set_clipboard(prev_clip)
-            elif prev_formats:
-                _win32_restore_clipboard_formats(prev_formats)
+            if clip_modified or getattr(self, "_clip_modified", False):
+                self._clip_modified = False
+                if prev_clip is not None:
+                    _win32_set_clipboard(prev_clip)
+                elif prev_formats:
+                    _win32_restore_clipboard_formats(prev_formats)
 
         if not verified:
             return StepExecutionResult(
@@ -666,6 +788,7 @@ class ChatAdapter:
                     "text": content,
                     "sent": False,
                     "verified": False,
+                    "ocr_observed": (obs_text or "")[:60],
                 },
                 latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
             )
@@ -800,10 +923,12 @@ class ChatAdapter:
             self.desktop.send_hotkey("ctrl+v")
             await asyncio.sleep(0.2)
         finally:
-            if prev_clip is not None:
-                _win32_set_clipboard(prev_clip)
-            elif prev_formats:
-                _win32_restore_clipboard_formats(prev_formats)
+            if clip_modified or getattr(self, "_clip_modified", False):
+                self._clip_modified = False
+                if prev_clip is not None:
+                    _win32_set_clipboard(prev_clip)
+                elif prev_formats:
+                    _win32_restore_clipboard_formats(prev_formats)
 
         if draft is not None:
             draft.text = replacement

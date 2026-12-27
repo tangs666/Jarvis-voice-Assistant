@@ -104,6 +104,11 @@ class ActionExecutor:
         if self.mouse_monitor is not None:
             self.desktop.on_programmatic_move = self.mouse_monitor.mark_programmatic_move
 
+    def reset_task_state(self) -> None:
+        """Reset per-task state so a prior task's method_used never leaks into a new task."""
+        self._last_success_method_used = ""
+        self._last_occlusion = (False, 0, "", "")
+
     def _check_aborted(self, ctx: ExecutionContext) -> StepExecutionResult | None:
         if self.emergency_stop.is_stopped:
             return StepExecutionResult(ok=False, action="aborted", paused=True, error=self.emergency_stop.reason or "已暂停")

@@ -284,10 +284,15 @@ class MouseTakeoverMonitor:
             self._last_pos = pos
             self._last_poll_ts = now
             if dist >= self.threshold_px:
+                max_fast_dt = max(0.15, self.poll_interval_s * 3.0)
+                max_streak_dt = max(0.25, self.poll_interval_s * 5.0)
+                if dt > max_streak_dt:
+                    self._fast_move_streak = 0
+                    return False
                 self._fast_move_streak += 1
-                is_fast_flick = dist >= self.threshold_px * 1.5
-                is_sustained_fast = self._fast_move_streak >= 2
-                if is_fast_flick or (is_sustained_fast and dt <= max(0.25, self.poll_interval_s * 5.0)):
+                is_fast_flick = (dist >= self.threshold_px * 1.5) and (dt <= max_fast_dt)
+                is_sustained_fast = (self._fast_move_streak >= 2) and (dt <= max_streak_dt)
+                if is_fast_flick or is_sustained_fast:
                     self._triggered = True
                     self._running = False
                     cb = self._on_takeover
