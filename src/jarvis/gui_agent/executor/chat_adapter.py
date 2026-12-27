@@ -70,6 +70,21 @@ def normalize_chat_app(name: str) -> ChatAppSpec:
     return CHAT_APP_SPECS["微信"]
 
 
+def format_chat_confirm_prompt(
+    app_label: str,
+    contact: str,
+    content: str,
+    *,
+    retyped: bool = False,
+) -> str:
+    """Format a concise confirmation prompt without mutating or truncating draft content."""
+    c = (content or "").strip()
+    preview = c if len(c) <= 30 else c[:30] + "…"
+    who = (contact or "").strip() or "当前聊天框"
+    base = f"给{app_label}的{who}发送「{preview}」，确认发送吗？"
+    return f"已重新填入，{base}" if retyped else base
+
+
 @dataclass
 class ActiveDraft:
     app: str
@@ -780,14 +795,13 @@ class ChatAdapter:
                         input_xy=input_xy,
                         created_at=time.monotonic(),
                     )
-                    target_desc = matched_contact or "当前聊天框"
                     return StepExecutionResult(
                         ok=True,
                         action="chat_draft",
                         method_used=method_used,
                         summary=f"已填好：{content}",
                         needs_confirm=True,
-                        confirm_prompt=f"准备给{spec.label}的{target_desc}发送：{content}，确认发送吗？",
+                        confirm_prompt=format_chat_confirm_prompt(spec.label, matched_contact, content),
                         confirm_options=["发送", "清空", "先念一遍", "取消"],
                         data={
                             "app": spec.label,
@@ -907,8 +921,7 @@ class ChatAdapter:
             input_xy=input_xy,
             created_at=time.monotonic(),
         )
-        target_desc = matched_contact or "当前聊天框"
-        confirm_prompt = f"准备给{spec.label}的{target_desc}发送：{content}，确认发送吗？"
+        confirm_prompt = format_chat_confirm_prompt(spec.label, matched_contact, content)
         return StepExecutionResult(
             ok=True,
             action="chat_draft",
@@ -1039,10 +1052,10 @@ class ChatAdapter:
         if draft is not None:
             draft.text = replacement
             draft.created_at = time.monotonic()
-            target_desc = draft.contact or "当前聊天框"
-            prompt = f"已重新填入给{draft.app_label}的{target_desc}：{replacement}，确认发送吗？"
+            prompt = format_chat_confirm_prompt(draft.app_label, draft.contact, replacement, retyped=True)
         else:
-            prompt = f"已重新填入：{replacement}，确认发送吗？"
+            preview = replacement if len(replacement) <= 30 else replacement[:30] + "…"
+            prompt = f"已重新填入「{preview}」，确认发送吗？"
         return StepExecutionResult(
             ok=True,
             action="chat_clear",

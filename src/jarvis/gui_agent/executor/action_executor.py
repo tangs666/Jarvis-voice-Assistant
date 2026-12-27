@@ -20,7 +20,7 @@ from jarvis.gui_agent.executor._wait import (
     capture_timeout_screenshot,
 )
 from jarvis.gui_agent.executor.browser_adapter import BrowserAdapter
-from jarvis.gui_agent.executor.chat_adapter import ChatAdapter
+from jarvis.gui_agent.executor.chat_adapter import ChatAdapter, format_chat_confirm_prompt
 from jarvis.gui_agent.executor.file_adapter import FileDesktopAdapter
 from jarvis.gui_agent.executor.video_adapter import VideoAdapter
 from jarvis.gui_agent.input_ledger import InputLedger, classify_input_verification
@@ -222,7 +222,7 @@ class ActionExecutor:
             if action.action == ActionType.CHAT_SEND:
                 draft = self.chat.active_draft
                 if draft is not None:
-                    prompt = f"准备给{draft.app_label}的{draft.contact or '当前聊天框'}发送：{draft.text}，确认发送吗？"
+                    prompt = format_chat_confirm_prompt(draft.app_label, draft.contact, draft.text)
             return StepExecutionResult(
                 ok=False,
                 action=action.action.value,
@@ -611,9 +611,15 @@ class ActionExecutor:
 
     async def _exec_type(self, action: GUIAction, ctx: ExecutionContext, active_win: Any = None) -> StepExecutionResult:
         """Clipboard-paste rewrite with InputLedger protection and Skydive-aligned 3-state verification."""
-        text = action.text
+        text = (action.text or action.value or "").strip()
         if not text:
-            return StepExecutionResult(ok=False, action=ActionType.TYPE.value, error="输入文字为空")
+            return StepExecutionResult(
+                ok=False,
+                action=ActionType.TYPE.value,
+                error="没有听清要输入的文字，请再说一遍",
+                method_used="empty_input_guard",
+                data={"no_retry": True},
+            )
 
         target_key = self._type_target_key(action, active_win)
         pre_text, _pre_method = await self._read_input_text(active_win, ctx=ctx, include_ocr=False)

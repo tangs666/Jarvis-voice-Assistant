@@ -14,7 +14,67 @@ from jarvis.os_control.desktop import _WINDOW_ALIASES, normalize_window_query
 _MANAGED_BROWSER_RE = re.compile(r"(托管浏览器|cdp浏览器|用托管)", re.IGNORECASE)
 _REPLAY_RE = re.compile(r"(刚才那几步|重放给我看|操作回放|回放一下|重放步骤)")
 _SCREENSHOT_RE = re.compile(r"^(?:帮我|请)?(?:截个图|截屏|截图保存|保存截图)(?:到\s*(.+))?[。！!]*$")
-_CLEAR_ONLY_RE = re.compile(r"^(?:清空|清空输入框|删掉|全删|清掉)[吧啊。！!]*$")
+
+_CLEAR_WORDS = (
+    "全部删掉",
+    "全部删了",
+    "全部清掉",
+    "清空输入框",
+    "清空",
+    "清掉",
+    "清除",
+    "删掉",
+    "删了",
+    "删除",
+    "删一下",
+    "去掉",
+    "不要了",
+    "别要了",
+    "全删",
+)  # 长词在前，刻意不含“重来/重新输入”以免和 _CLEAR_RETYPE_RE 冲突
+_CANCEL_WORDS = (
+    "不要发了",
+    "不要发",
+    "不发了",
+    "不发",
+    "别发了",
+    "别发",
+    "先别发",
+    "不发送",
+    "取消",
+    "算了",
+    "拒绝",
+    "不允许",
+    "不",
+)  # 长词在前，“不”放最后
+_SFX = r"[吧啊呀了啊哦嗯了。！!，,、\s]*"
+_PURE_CLEAR_CMD_RE = re.compile(r"^(?:(?:" + "|".join(_CLEAR_WORDS) + r")" + _SFX + r")+$")
+_PURE_CANCEL_CMD_RE = re.compile(r"^(?:(?:" + "|".join(_CANCEL_WORDS) + r")" + _SFX + r")+$")
+# 无草稿兜底取消专用：不含单字“不/拒绝/不允许”，避免误伤日常聊天说“不”
+_EXPLICIT_CANCEL_WORDS = tuple(w for w in _CANCEL_WORDS if len(w) >= 2 and w not in ("拒绝", "不允许"))
+_EXPLICIT_CANCEL_RE = re.compile(r"^(?:(?:" + "|".join(_EXPLICIT_CANCEL_WORDS) + r")" + _SFX + r")+$")
+
+
+def _norm_cmd_text(text: str) -> str:
+    return (text or "").strip().strip("。！？，,.!?、；; \t\r\n")
+
+
+def match_clear_cmd(text: str) -> bool:
+    t = _norm_cmd_text(text)
+    return bool(t and len(t) <= 24 and _PURE_CLEAR_CMD_RE.match(t))
+
+
+def match_cancel_cmd(text: str) -> bool:
+    t = _norm_cmd_text(text)
+    return bool(t and len(t) <= 24 and _PURE_CANCEL_CMD_RE.match(t))
+
+
+def match_explicit_cancel_cmd(text: str) -> bool:
+    t = _norm_cmd_text(text)
+    return bool(t and len(t) <= 24 and _EXPLICIT_CANCEL_RE.match(t))
+
+
+_CLEAR_ONLY_RE = _PURE_CLEAR_CMD_RE
 _CLEAR_RETYPE_RE = re.compile(r"^(?:清空|改了|不对|重新输入)[，,、\s]*(?:重新输入|改成|换成|输入)?\s*[「\"“']?(.+?)[」\"”']?[。！!]*$")
 _READ_DRAFT_RE = re.compile(r"^(?:先念一遍|念一遍|读一下|读一遍|念给我听|看看写了什么)[吧啊。！!]*$")
 _CONFIRM_SEND_RE = re.compile(r"^(?:发送|发出去|确认发送|发吧|直接发|发过去|好的发送|嗯发吧)[吧啊。！!]*$")
@@ -506,7 +566,25 @@ class ActionPlanner:
                 pruned.append(s)
             cleaned = pruned
 
-        return cleaned
+        # Guard against empty TYPE or pure clear/cancel command words emitted as TYPE
+        guarded: list[GUIAction] = []
+        for s in cleaned:
+            if s.action == ActionType.TYPE:
+                type_text = (s.text or s.value or "").strip()
+                if not type_text:
+                    guarded.append(GUIAction(action=ActionType.ASK_USER, question="没听清要输入什么？"))
+                    continue
+                if match_clear_cmd(type_text):
+                    guarded.append(
+                        GUIAction(action=ActionType.ASK_USER, question="现在没有正在填写的内容，你想删哪里或删什么？")
+                    )
+                    continue
+                if match_explicit_cancel_cmd(type_text):
+                    guarded.append(GUIAction(action=ActionType.ASK_USER, question="现在没有待取消的操作。"))
+                    continue
+            guarded.append(s)
+
+        return guarded
 
     def _build_fast_plan(self, goal: str, steps: list[GUIAction], browser_mode: str, *, allow_chat_send: bool = False) -> ActionPlan:
         safe_steps = self._sanitize_plan(goal, steps, allow_chat_send=allow_chat_send)
@@ -531,11 +609,24 @@ class ActionPlanner:
                 return self._build_fast_plan(raw, [GUIAction(action=ActionType.CHAT_SEND)], browser_mode, allow_chat_send=True)
             if _READ_DRAFT_RE.match(raw):
                 return self._build_fast_plan(raw, [GUIAction(action=ActionType.CHAT_READ_DRAFT)], browser_mode)
-            if _CLEAR_ONLY_RE.match(raw):
+            if match_clear_cmd(raw):
                 return self._build_fast_plan(raw, [GUIAction(action=ActionType.CHAT_CLEAR, text="")], browser_mode)
             m_rt = _CLEAR_RETYPE_RE.match(raw)
             if m_rt and m_rt.group(1).strip():
                 return self._build_fast_plan(raw, [GUIAction(action=ActionType.CHAT_CLEAR, text=m_rt.group(1).strip())], browser_mode)
+        else:
+            if match_clear_cmd(raw):
+                return self._build_fast_plan(
+                    raw,
+                    [GUIAction(action=ActionType.ASK_USER, question="现在没有正在填写的内容，你想删哪里或删什么？")],
+                    browser_mode,
+                )
+            if match_explicit_cancel_cmd(raw):
+                return self._build_fast_plan(
+                    raw,
+                    [GUIAction(action=ActionType.ASK_USER, question="现在没有待取消的操作。")],
+                    browser_mode,
+                )
 
         # Screenshot
         m_shot = _SCREENSHOT_RE.match(raw)

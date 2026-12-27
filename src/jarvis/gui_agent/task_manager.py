@@ -28,7 +28,14 @@ from jarvis.gui_agent.executor import (
 from jarvis.gui_agent.models import ActionPlan, ActionType, GUIAction, PlatformNotSupportedError, StepExecutionResult, TaskRecord, TaskStatus
 from jarvis.gui_agent.narrator import GUINarrator, SlowProgressWatchdog
 from jarvis.gui_agent.overlay_coexist import OverlayTempHideGuard, scan_topmost_overlays
-from jarvis.gui_agent.planner import ActionPlanner
+from jarvis.gui_agent.planner import (
+    ActionPlanner,
+    _PURE_CANCEL_CMD_RE,
+    _PURE_CLEAR_CMD_RE,
+    match_cancel_cmd,
+    match_clear_cmd,
+    match_explicit_cancel_cmd,
+)
 from jarvis.gui_agent.safety import (
     AppWhitelistGuard,
     EmergencyStopController,
@@ -60,8 +67,8 @@ def is_progress_query(text: str) -> bool:
     if not t:
         return False
     return bool(_PROGRESS_QUERY_RE.search(t) and not _ACTION_VERB_RE.search(t))
-_CONFIRM_NO_RE = re.compile(r"^(?:取消|不|不发|不要发|别发|算了|拒绝|不允许)[吧啊。！!]*$")
-_CLEAR_RE = re.compile(r"^(?:清空|清空输入框|删掉|全删|清掉)[吧啊。！!]*$")
+_CONFIRM_NO_RE = _PURE_CANCEL_CMD_RE
+_CLEAR_RE = _PURE_CLEAR_CMD_RE
 _READ_DRAFT_RE = re.compile(r"^(?:先念一遍|念一遍|读一下|读一遍|念给我听)[吧啊。！!]*$")
 
 
@@ -72,8 +79,8 @@ def is_confirm_whitelist_utterance(text: str) -> bool:
         return False
     return bool(
         _CONFIRM_YES_RE.match(t)
-        or _CONFIRM_NO_RE.match(t)
-        or _CLEAR_RE.match(t)
+        or match_cancel_cmd(t)
+        or match_clear_cmd(t)
         or _READ_DRAFT_RE.match(t)
     )
 
@@ -484,8 +491,8 @@ class GUITaskManager:
             return False
         return bool(
             _CONFIRM_YES_RE.match(t)
-            or _CONFIRM_NO_RE.match(t)
-            or _CLEAR_RE.match(t)
+            or match_cancel_cmd(t)
+            or match_clear_cmd(t)
             or _READ_DRAFT_RE.match(t)
             or _INTERRUPT_MODIFY_RE.search(t)
         )
@@ -696,6 +703,41 @@ class GUITaskManager:
                     self._correction_seq += 1
                 self.pause("已暂停")
                 return "已暂停，请说后续指示。"
+            if match_clear_cmd(cleaned) or match_explicit_cancel_cmd(cleaned):
+                self.visual_stream.invalidate("voice_cancel_or_clear")
+                ok_undo, undo_errs = self.speculative.undo_recent(reason=cleaned)
+                if not ok_undo and self._speak_fn is not None:
+                    self.narrator.announce_error(undo_errs[0])
+                with self._state_lock:
+                    self._paused_steps = list(self._remaining_steps)
+                    self._paused_goal = self._active_task.goal if self._active_task else ""
+                    self._pending_correction = None
+                    self._correction_seq += 1
+                    tok = self._active_token
+                if tok is not None:
+                    tok.cancel("已暂停")
+                self.pause("已暂停")
+                has_draft = self.chat.active_draft is not None and not self.chat.active_draft.is_expired()
+                if has_draft:
+                    r = await self.executor.execute(GUIAction(action=ActionType.CHAT_CLEAR, text=""))
+                    self._pending_confirm_action = None
+                    self._pending_confirm_app = ""
+                    self._pending_overlay_hide = None
+                    self._pending_confirm_remaining_steps = []
+                    self._pending_confirm_record = None
+                    self._pending_confirm_browser_mode = "daily"
+                    self.chat.active_draft = None
+                    if r.ok:
+                        return "已暂停，输入框已清空"
+                    return f"已暂停，清空未成功：{r.error or '未能清空输入框'}"
+                self._pending_confirm_action = None
+                self._pending_confirm_app = ""
+                self._pending_overlay_hide = None
+                self._pending_confirm_remaining_steps = []
+                self._pending_confirm_record = None
+                self._pending_confirm_browser_mode = "daily"
+                self.chat.active_draft = None
+                return "已暂停，已取消当前操作。"
             if readonly_progress:
                 reply = self._build_progress_reply()
                 with self._state_lock:
@@ -779,16 +821,23 @@ class GUITaskManager:
                     self.narrator.announce_high_risk_confirm(r.confirm_prompt)
                     return r.confirm_prompt
                 return r.error or "当前没有待确认内容。"
-            if _CLEAR_RE.match(cleaned):
+            if match_clear_cmd(cleaned):
                 r = await self.executor.execute(GUIAction(action=ActionType.CHAT_CLEAR, text=""))
                 self._pending_confirm_action = None
+                self._pending_confirm_app = ""
+                self._pending_overlay_hide = None
                 self._pending_confirm_remaining_steps = []
                 self._pending_confirm_record = None
                 self._pending_confirm_browser_mode = "daily"
-                self.narrator.announce_done(r.summary or "输入框已清空")
-                return r.summary or "输入框已清空"
-            if _CONFIRM_NO_RE.match(cleaned):
+                self.chat.active_draft = None
+                if r.ok:
+                    msg = r.summary or "输入框已清空"
+                    self.narrator.announce_done(msg)
+                    return msg
+                return r.error or "清空失败：未能清空输入框"
+            if match_cancel_cmd(cleaned):
                 self._pending_confirm_action = None
+                self._pending_confirm_app = ""
                 self._pending_overlay_hide = None
                 self._pending_confirm_remaining_steps = []
                 self._pending_confirm_record = None
@@ -806,6 +855,12 @@ class GUITaskManager:
                     return await self._execute_single_confirmed(act, token=token)
                 if self.chat.active_draft is not None and not self.chat.active_draft.is_expired():
                     return await self._execute_single_confirmed(GUIAction(action=ActionType.CHAT_SEND), token=token)
+
+        # 3b. No draft / no pending confirm: explicit clear/cancel clarification
+        if match_clear_cmd(cleaned):
+            return "现在没有正在填写的内容，你想删哪里或删什么？"
+        if match_explicit_cancel_cmd(cleaned):
+            return "现在没有待取消的操作。"
 
         # 4. Run as new task (and drain any queued tasks after completion)
         reply = await self.run_goal(cleaned, external_token=token)
