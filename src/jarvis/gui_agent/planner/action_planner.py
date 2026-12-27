@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
+import unicodedata
 from typing import Any
 
 from jarvis.core.cancellation import CancellationToken
@@ -226,6 +228,58 @@ def _clean_chat_contact(raw_contact: str) -> str:
     return cleaned
 
 
+def _norm_contact_key(s: str) -> str:
+    t = unicodedata.normalize("NFKC", s or "")
+    return "".join(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]+", t)).lower()
+
+
+def fuzzy_resolve_contact(
+    raw_contact: str,
+    candidates: list[str] | None,
+    *,
+    threshold: float = 0.72,
+) -> str:
+    """Resolve ASR contact noise against optional known_contacts without guessing on ties."""
+    if not raw_contact or not candidates:
+        return raw_contact
+    target_norm = _norm_contact_key(raw_contact)
+    if not target_norm:
+        return raw_contact
+
+    valid: list[tuple[str, str]] = []
+    seen_raw: set[str] = set()
+    for c in candidates:
+        if not isinstance(c, str):
+            continue
+        nc = _norm_contact_key(c)
+        if not nc or c in seen_raw:
+            continue
+        seen_raw.add(c)
+        valid.append((c, nc))
+    if not valid:
+        return raw_contact
+
+    # 1. Unique normalized exact match
+    exact = [c for c, nc in valid if nc == target_norm]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        return raw_contact
+
+    # 2. Fuzzy SequenceMatcher match (require unique highest >= threshold)
+    scored = [
+        (difflib.SequenceMatcher(None, target_norm, nc).ratio(), c)
+        for c, nc in valid
+    ]
+    best_score = max(score for score, _c in scored)
+    if best_score < threshold:
+        return raw_contact
+    best_matches = [c for score, c in scored if abs(score - best_score) < 1e-6]
+    if len(best_matches) != 1:
+        return raw_contact
+    return best_matches[0]
+
+
 def _detect_chat_app_from_window(win: Any) -> str:
     """Detect canonical chat app from a ScreenObservation active_window meta object."""
     if win is None:
@@ -445,10 +499,12 @@ class ActionPlanner:
         *,
         default_browser_mode: str = "daily",
         allow_public_screen_summary: bool = False,
+        known_contacts: list[str] | None = None,
     ) -> None:
         self.llm = llm
         self.default_browser_mode = "managed" if default_browser_mode == "managed" else "daily"
         self.allow_public_screen_summary = bool(allow_public_screen_summary)
+        self.known_contacts: list[str] = list(known_contacts or [])
 
     async def _is_using_public_untrusted_llm(self) -> bool:
         """Return True if planning would send screen summaries to a keyless public LLM (e.g. pollinations)."""
@@ -489,7 +545,7 @@ class ActionPlanner:
             if not allow_chat_send and s.action == ActionType.CHAT_SEND:
                 s = GUIAction(action=ActionType.ASK_USER, question="要发送这条消息吗？", options=["发送", "取消"])
             if s.action == ActionType.CHAT_DRAFT and s.contact:
-                clean_c = _clean_chat_contact(s.contact)
+                clean_c = fuzzy_resolve_contact(_clean_chat_contact(s.contact), self.known_contacts)
                 if clean_c != s.contact:
                     s = s.model_copy(update={"contact": clean_c})
             if s.action in (
@@ -663,7 +719,7 @@ class ActionPlanner:
         m_chat = _CHAT_DRAFT_RE.match(raw) or _CHAT_GIVE_DRAFT_RE.match(raw)
         if m_chat:
             app = _norm_chat_app(m_chat.group(1))
-            contact = _clean_chat_contact(m_chat.group(2))
+            contact = fuzzy_resolve_contact(_clean_chat_contact(m_chat.group(2)), self.known_contacts)
             msg = _strip_no_send(re.sub(r"[，,、\s]*(?:并|然后|再)?(?:发送|发出去|发过去)$", "", m_chat.group(3)).strip())
             if msg:
                 return self._build_fast_plan(
@@ -677,7 +733,7 @@ class ActionPlanner:
         if m_sel:
             app_raw = (m_sel.group(1) or "").strip()
             app = _norm_chat_app(app_raw) if app_raw else ""
-            contact = _clean_chat_contact(m_sel.group(2))
+            contact = fuzzy_resolve_contact(_clean_chat_contact(m_sel.group(2)), self.known_contacts)
             msg = _strip_no_send(re.sub(r"[，,、\s]*(?:并|然后|再)?(?:发送|发出去|发过去)$", "", m_sel.group(3)).strip())
             if msg and (contact or app or _CURRENT_CONTACT_NOISE_RE.search(m_sel.group(2) or "")):
                 return self._build_fast_plan(

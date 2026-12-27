@@ -223,6 +223,7 @@ class GUIAgentConfig(BaseModel):
     log_dir: str = "data/gui_logs"
     screenshot_dir: str = "data/gui_screenshots"
     app_paths: dict[str, str] = Field(default_factory=dict)
+    known_contacts: list[str] = Field(default_factory=list)
     ocr_backends: list[str] = Field(default_factory=lambda: ["uia", "clipboard", "winrt", "paddleocr"])
     allowed_apps: list[str] = Field(
         default_factory=lambda: [

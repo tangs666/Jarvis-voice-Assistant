@@ -212,6 +212,7 @@ class GUITaskManager:
             llm=llm,
             default_browser_mode=g.browser_mode,
             allow_public_screen_summary=getattr(g, "allow_public_llm_screen_summary", False),
+            known_contacts=list(getattr(g, "known_contacts", None) or []),
         )
         self.verifier = verifier or ActionVerifier(max_retries=g.max_retries_per_step)
         self.logger = logger or StepLogger(log_dir=log_dir)

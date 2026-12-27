@@ -87,4 +87,33 @@ def build_combat_diagnostics() -> str:
         )
     else:
         lines.append("- **GPU**：未检测到 NVIDIA `nvidia-smi` 设备")
+
+    proc_mem: list[tuple[int, str, int]] = []
+    for proc in psutil.process_iter(["name", "memory_info"]):
+        try:
+            info = proc.info
+            mem_info = info.get("memory_info")
+            if mem_info is None:
+                continue
+            rss = int(getattr(mem_info, "rss", 0) or 0)
+            if rss <= 0:
+                continue
+            name = str(info.get("name") or "unknown")
+            proc_mem.append((rss, name, int(proc.pid)))
+        except (psutil.NoSuchProcess, psutil.AccessDenied, Exception):
+            continue
+    proc_mem.sort(key=lambda item: item[0], reverse=True)
+    top5 = proc_mem[:5]
+    lines.append("")
+    if top5:
+        top5_text = "；".join(f"{name} ({pid}): {rss / (1024**2):.0f} MB" for rss, name, pid in top5)
+    else:
+        top5_text = "暂无数据"
+    lines.append(f"- **内存占用 Top 5 进程**：{top5_text}")
+
+    if mem.percent > 85:
+        top1_name = top5[0][1] if top5 else "未知进程"
+        lines.append(
+            f"- **优化建议**：内存占用偏高（{mem.percent:.0f}%），建议关闭暂时不用的大型软件或多余浏览器标签（当前占用最高：{top1_name}）。"
+        )
     return "\n".join(lines)

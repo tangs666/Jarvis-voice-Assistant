@@ -20,6 +20,7 @@ from jarvis.audio.vad import AudioFrameMetrics
 from jarvis.audio.voiceprint import VoiceprintVerifier
 from jarvis.config import AppConfig, save_user_config
 from jarvis.core.cancellation import CancelledError, TurnContext
+from jarvis.core.diag_pack import build_diagnostics_zip
 from jarvis.core.events import EventBus, EventType
 from jarvis.core.latency import LatencyLedger
 from jarvis.core.state import JarvisState, StateMachine
@@ -929,6 +930,7 @@ class JarvisOrchestrator:
                 "- `/timemachine <YYYY-MM-DD> <关键词或URL>` — Keenable 时光机快照\n"
                 "- `/briefing` — **早间战术简报协议**（时间 + 硬件 + 科技热点 + 监控）\n"
                 "- `/gpu` — 查看全舰硬件与 NVIDIA GPU 体检报告\n"
+                "- `/diag pack` — 打包本地诊断包（脱敏配置+日志+数据库快照，仅存本机）\n"
                 "- `/vision` — 截取当前屏幕画面供多模态分析\n"
                 "- `/doc <文件路径>` — 解析本地 PDF / Word / 代码 / 文本\n"
                 "- `/apps <应用名>` — 模糊启动或置顶本机应用\n"
@@ -971,6 +973,21 @@ class JarvisOrchestrator:
 
         if cmd in ("/gpu", "/diagnostics"):
             reply = build_combat_diagnostics()
+            self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": reply}, turn_id=tid)
+            return reply, []
+
+        if cmd == "/diag":
+            sub = arg.strip().lower()
+            if sub not in ("", "pack"):
+                reply = "用法：`/diag pack` — 打包本地诊断包（脱敏配置 + 日志 + 数据库快照，仅保存在本机）"
+            else:
+                try:
+                    root = Path(self.config.memory.resolved_db_path()).resolve().parent.parent
+                    zpath = await asyncio.to_thread(build_diagnostics_zip, root)
+                    size_kb = zpath.stat().st_size / 1024.0
+                    reply = f"诊断包已打包（仅保存在本机，未上传）：\n{zpath}（{size_kb:.1f} KB）"
+                except Exception as exc:
+                    reply = f"诊断包打包失败：{exc}"
             self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": reply}, turn_id=tid)
             return reply, []
 
@@ -1072,6 +1089,14 @@ class JarvisOrchestrator:
             for i, s in enumerate(report.sources[:6], 1):
                 reply += f"{i}. [{s.title}]({s.url}) {'`已精读`' if s.fetched else ''}\n"
             self.events.emit(EventType.ASSISTANT_TOKEN, {"delta": reply}, turn_id=tid)
+            try:
+                self.memory.remember_fact(
+                    f"情报档案《{arg}》：已生成调研报告，Markdown：{getattr(report, 'dossier_md_path', '') or '未保存路径'}，参考来源 {len(getattr(report, 'sources', None) or [])} 个。",
+                    category="dossier",
+                    source="dossier",
+                )
+            except Exception:
+                pass
             return reply, srcs
 
         if cmd == "/archive":
