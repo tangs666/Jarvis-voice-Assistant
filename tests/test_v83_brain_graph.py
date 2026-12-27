@@ -24,10 +24,10 @@ def test_brain_math_node_smoke() -> None:
 
 def test_static_assets_wired() -> None:
     index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    math_pos = index_html.find("/static/brain_math.js?v=71")
-    graph_pos = index_html.find("/static/brain_graph.js?v=71")
-    assert math_pos != -1, "brain_math.js?v=71 missing from index.html"
-    assert graph_pos != -1, "brain_graph.js?v=71 missing from index.html"
+    math_pos = index_html.find("/static/brain_math.js?v=72")
+    graph_pos = index_html.find("/static/brain_graph.js?v=72")
+    assert math_pos != -1, "brain_math.js?v=72 missing from index.html"
+    assert graph_pos != -1, "brain_graph.js?v=72 missing from index.html"
     assert math_pos < graph_pos, "brain_math.js must be loaded before brain_graph.js"
     assert 'id="brain-label-canvas"' in index_html
     assert 'id="brain-stage"' in index_html
@@ -83,3 +83,20 @@ def test_memory_recalled_event_and_frontend_hook() -> None:
     brain_js = (STATIC_DIR / "brain_graph.js").read_text(encoding="utf-8")
     assert "progComposite" in brain_js
     assert "segmentBezierOnPaths" in brain_js
+
+
+def test_brain_v84_visual_modes_and_shaders() -> None:
+    index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'data-brain-mode="fiber"' in index_html
+    assert 'data-brain-mode="neuron"' in index_html
+
+    brain_js = (STATIC_DIR / "brain_graph.js").read_text(encoding="utf-8")
+    assert "setVisualMode(" in brain_js
+    assert "getVisualMode(" in brain_js
+    assert "buildFiberSpecs" in brain_js
+    assert "20.0" in brain_js
+    assert "1.0, 90.0" not in brain_js
+    assert "28.0" in brain_js
+    assert "0.85" in brain_js
+    assert "gl.uniform1f(this.uCore.radius, 1.35)" not in brain_js
+    assert "gl.uniform1f(this.uCore.radius, 0.16)" in brain_js

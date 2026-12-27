@@ -1,4 +1,4 @@
-/* J.A.R.V.I.S. 3D WebGL2 Neural Cortex Graph + 2D Fallback */
+/* J.A.R.V.I.S. 3D WebGL2 Dual-Mode Neural Cortex Graph (Fiber Spike-Sphere & Neuron Connectome) + 2D Fallback */
 (function () {
   "use strict";
 
@@ -23,6 +23,11 @@
     const t = Math.max(0, Math.min(1, x));
     const u = t - 1;
     return 1 + 2.70158 * u * u * u + 1.70158 * u * u;
+  }
+
+  function fract(x) {
+    const f = x - Math.floor(x);
+    return f < 0 ? f + 1 : f;
   }
 
   function compileShader(gl, type, src) {
@@ -65,10 +70,7 @@
       const cosT = Math.cos(theta);
       for (let lon = 0; lon <= lonBands; lon++) {
         const phi = (lon * 2 * Math.PI) / lonBands;
-        const x = Math.cos(phi) * sinT;
-        const y = cosT;
-        const z = Math.sin(phi) * sinT;
-        positions.push(x, y, z);
+        positions.push(Math.cos(phi) * sinT, cosT, Math.sin(phi) * sinT);
       }
     }
     const stride = lonBands + 1;
@@ -76,8 +78,7 @@
       for (let lon = 0; lon < lonBands; lon++) {
         const a = lat * stride + lon;
         const b = a + stride;
-        indices.push(a, b, a + 1);
-        indices.push(b, b + 1, a + 1);
+        indices.push(a, b, a + 1, b, b + 1, a + 1);
       }
     }
     return {
@@ -88,11 +89,15 @@
 
   class DynamicMesh {
     constructor(initialCapacity) {
-      this.capacity = Math.max(1024, initialCapacity || 60000);
+      this.capacity = Math.max(4096, initialCapacity || 260000);
       this.data = new Float32Array(this.capacity * 7);
       this.count = 0;
-      this._left = [];
-      this._right = [];
+      this._lx = new Float32Array(64);
+      this._ly = new Float32Array(64);
+      this._lz = new Float32Array(64);
+      this._rx = new Float32Array(64);
+      this._ry = new Float32Array(64);
+      this._rz = new Float32Array(64);
     }
 
     reset() {
@@ -109,61 +114,94 @@
       this.data = next;
     }
 
-    pushTri(p1, c1, a1, p2, c2, a2, p3, c3, a3) {
-      this._ensure(3);
-      const d = this.data;
-      let o = this.count * 7;
-      d[o] = p1[0]; d[o + 1] = p1[1]; d[o + 2] = p1[2];
-      d[o + 3] = c1[0]; d[o + 4] = c1[1]; d[o + 5] = c1[2]; d[o + 6] = a1;
-      o += 7;
-      d[o] = p2[0]; d[o + 1] = p2[1]; d[o + 2] = p2[2];
-      d[o + 3] = c2[0]; d[o + 4] = c2[1]; d[o + 5] = c2[2]; d[o + 6] = a2;
-      o += 7;
-      d[o] = p3[0]; d[o + 1] = p3[1]; d[o + 2] = p3[2];
-      d[o + 3] = c3[0]; d[o + 4] = c3[1]; d[o + 5] = c3[2]; d[o + 6] = a3;
-      this.count += 3;
+    _ensureSideBuf(n) {
+      if (n <= this._lx.length) return;
+      const cap = Math.max(n, this._lx.length * 2);
+      this._lx = new Float32Array(cap);
+      this._ly = new Float32Array(cap);
+      this._lz = new Float32Array(cap);
+      this._rx = new Float32Array(cap);
+      this._ry = new Float32Array(cap);
+      this._rz = new Float32Array(cap);
     }
 
-    pushRibbon(pts, widths, colors, alphas, eye) {
-      const n = pts.length;
-      if (n < 2) return;
-      const M = window.BrainMath;
-      while (this._left.length < n) {
-        this._left.push([0, 0, 0]);
-        this._right.push([0, 0, 0]);
-      }
-      for (let i = 0; i < n; i++) {
+    pushRibbon(pts, nPts, widths, colors, alphas, eye) {
+      if (nPts < 2) return;
+      this._ensureSideBuf(nPts);
+      const lx = this._lx, ly = this._ly, lz = this._lz;
+      const rx = this._rx, ry = this._ry, rz = this._rz;
+      const ex = eye[0], ey = eye[1], ez = eye[2];
+
+      for (let i = 0; i < nPts; i++) {
         const pPrev = pts[i > 0 ? i - 1 : 0];
-        const pNext = pts[i < n - 1 ? i + 1 : n - 1];
+        const pNext = pts[i < nPts - 1 ? i + 1 : nPts - 1];
         const pCur = pts[i];
-        const tangent = M.vNorm(M.vSub(pNext, pPrev));
-        const viewDir = M.vNorm(M.vSub(eye, pCur));
-        let side = M.vCross(tangent, viewDir);
-        if (M.vLen(side) < 1e-4) side = M.vCross(tangent, [0, 1, 0]);
-        if (M.vLen(side) < 1e-4) side = [1, 0, 0];
-        const sn = M.vNorm(side);
-        const hw = widths[i];
-        const sx = sn[0] * hw, sy = sn[1] * hw, sz = sn[2] * hw;
-        const L = this._left[i];
-        const R = this._right[i];
-        L[0] = pCur[0] + sx; L[1] = pCur[1] + sy; L[2] = pCur[2] + sz;
-        R[0] = pCur[0] - sx; R[1] = pCur[1] - sy; R[2] = pCur[2] - sz;
+        let tx = pNext[0] - pPrev[0];
+        let ty = pNext[1] - pPrev[1];
+        let tz = pNext[2] - pPrev[2];
+        const tl = Math.hypot(tx, ty, tz);
+        if (tl > 1e-8) {
+          tx /= tl; ty /= tl; tz /= tl;
+        } else {
+          tx = 0; ty = 1; tz = 0;
+        }
+        const vx = ex - pCur[0], vy = ey - pCur[1], vz = ez - pCur[2];
+        let sx = ty * vz - tz * vy;
+        let sy = tz * vx - tx * vz;
+        let sz = tx * vy - ty * vx;
+        let sl = Math.hypot(sx, sy, sz);
+        if (sl < 1e-5) {
+          sx = tz; sy = 0; sz = -tx;
+          sl = Math.hypot(sx, sy, sz);
+        }
+        if (sl < 1e-5) {
+          sx = 1; sy = 0; sz = 0; sl = 1;
+        }
+        const hw = widths[i] / sl;
+        sx *= hw; sy *= hw; sz *= hw;
+        lx[i] = pCur[0] + sx; ly[i] = pCur[1] + sy; lz[i] = pCur[2] + sz;
+        rx[i] = pCur[0] - sx; ry[i] = pCur[1] - sy; rz[i] = pCur[2] - sz;
       }
-      this._ensure((n - 1) * 6);
-      for (let i = 0; i < n - 1; i++) {
-        const l0 = this._left[i], l1 = this._left[i + 1];
-        const r0 = this._right[i], r1 = this._right[i + 1];
+
+      const addVerts = (nPts - 1) * 6;
+      this._ensure(addVerts);
+      const d = this.data;
+      let o = this.count * 7;
+      for (let i = 0; i < nPts - 1; i++) {
         const c0 = colors[i], c1 = colors[i + 1];
         const a0 = alphas[i], a1 = alphas[i + 1];
-        this.pushTri(l0, c0, a0, l1, c1, a1, r0, c0, a0);
-        this.pushTri(r0, c0, a0, l1, c1, a1, r1, c1, a1);
+        const r0c = c0[0], g0c = c0[1], b0c = c0[2];
+        const r1c = c1[0], g1c = c1[1], b1c = c1[2];
+
+        // Tri 1: L0, L1, R0
+        d[o] = lx[i]; d[o + 1] = ly[i]; d[o + 2] = lz[i];
+        d[o + 3] = r0c; d[o + 4] = g0c; d[o + 5] = b0c; d[o + 6] = a0;
+        o += 7;
+        d[o] = lx[i + 1]; d[o + 1] = ly[i + 1]; d[o + 2] = lz[i + 1];
+        d[o + 3] = r1c; d[o + 4] = g1c; d[o + 5] = b1c; d[o + 6] = a1;
+        o += 7;
+        d[o] = rx[i]; d[o + 1] = ry[i]; d[o + 2] = rz[i];
+        d[o + 3] = r0c; d[o + 4] = g0c; d[o + 5] = b0c; d[o + 6] = a0;
+        o += 7;
+
+        // Tri 2: R0, L1, R1
+        d[o] = rx[i]; d[o + 1] = ry[i]; d[o + 2] = rz[i];
+        d[o + 3] = r0c; d[o + 4] = g0c; d[o + 5] = b0c; d[o + 6] = a0;
+        o += 7;
+        d[o] = lx[i + 1]; d[o + 1] = ly[i + 1]; d[o + 2] = lz[i + 1];
+        d[o + 3] = r1c; d[o + 4] = g1c; d[o + 5] = b1c; d[o + 6] = a1;
+        o += 7;
+        d[o] = rx[i + 1]; d[o + 1] = ry[i + 1]; d[o + 2] = rz[i + 1];
+        d[o + 3] = r1c; d[o + 4] = g1c; d[o + 5] = b1c; d[o + 6] = a1;
+        o += 7;
       }
+      this.count += addVerts;
     }
   }
 
   class DynamicPoints {
     constructor(initialCapacity) {
-      this.capacity = Math.max(512, initialCapacity || 20000);
+      this.capacity = Math.max(1024, initialCapacity || 24000);
       this.data = new Float32Array(this.capacity * 8);
       this.count = 0;
     }
@@ -229,7 +267,7 @@ void main(){
   v_alpha = a_alpha;
   vec4 vp = u_view * vec4(a_pos, 1.0);
   gl_Position = u_proj * vp;
-  gl_PointSize = clamp(a_size * u_pointScale / max(0.15, -vp.z), 1.0, 90.0);
+  gl_PointSize = clamp(a_size * u_pointScale / max(1.0, -vp.z), 1.2, 20.0);
 }`;
 
   const POINTS_FS = `#version 300 es
@@ -240,7 +278,10 @@ out vec4 outColor;
 void main(){
   vec2 uv = gl_PointCoord - vec2(0.5);
   float d = length(uv) * 2.0;
-  float a = exp(-d * d * 4.5) * v_alpha;
+  if (d > 1.0) discard;
+  float core = exp(-d * d * 28.0);
+  float halo = 0.18 * exp(-d * d * 5.0);
+  float a = (core + halo) * v_alpha;
   outColor = vec4(v_color * a, a);
 }`;
 
@@ -254,29 +295,13 @@ uniform float u_amp;
 uniform float u_radius;
 out vec3 v_normal;
 out vec3 v_worldPos;
-out float v_disp;
-float dispFactor(vec3 p, float t){
-  return 1.0 + u_amp * (0.50*sin(p.x*3.3 + t*1.3)*sin(p.y*2.9 + t*1.1)
-                      + 0.30*sin(p.z*4.3 - t*1.6)*sin(p.x*3.7 + t*0.7)
-                      + 0.20*sin(p.x*6.1 + p.y*5.3 - p.z*4.7 + t*2.2));
-}
-vec3 surface(vec3 dir){
-  vec3 p = normalize(dir);
-  return p * (u_radius * dispFactor(p, u_time));
-}
 void main(){
   vec3 p = normalize(a_pos);
-  vec3 upRef = abs(p.y) < 0.9 ? vec3(0.0,1.0,0.0) : vec3(1.0,0.0,0.0);
-  vec3 t1 = normalize(cross(upRef, p));
-  vec3 t2 = normalize(cross(p, t1));
-  vec3 v0 = surface(p);
-  vec3 va = surface(normalize(p + 0.015*t1));
-  vec3 vb = surface(normalize(p + 0.015*t2));
-  vec3 n = cross(va - v0, vb - v0);
-  if (length(n) < 1e-8) { n = p; } else { n = normalize(n); if (dot(n, p) < 0.0) n = -n; }
-  v_normal = n;
-  v_disp = length(v0);
-  v_worldPos = v0;
+  float f = 1.0 + u_amp * (0.50*sin(p.x*3.3 + u_time*1.3)*sin(p.y*2.9 + u_time*1.1)
+                         + 0.30*sin(p.z*4.3 - u_time*1.6)*sin(p.x*3.7 + u_time*0.7)
+                         + 0.20*sin(p.x*6.1 + p.y*5.3 - p.z*4.7 + u_time*2.2));
+  v_normal = p;
+  v_worldPos = p * (u_radius * f);
   gl_Position = u_proj * u_view * vec4(v_worldPos, 1.0);
 }`;
 
@@ -284,30 +309,21 @@ void main(){
 precision highp float;
 in vec3 v_normal;
 in vec3 v_worldPos;
-in float v_disp;
 uniform vec3 u_eye;
 uniform float u_time;
-uniform float u_hull;
 uniform float u_pulse;
 out vec4 outColor;
 void main(){
   vec3 N = normalize(v_normal);
   vec3 V = normalize(u_eye - v_worldPos);
   float ndv = max(dot(N, V), 0.0);
-  float rim = pow(1.0 - ndv, 2.0);
-  vec3 cyan = vec3(0.00, 0.88, 1.00);
-  vec3 amber = vec3(0.98, 0.70, 0.26);
-  float m = 0.35 + 0.30*sin(v_worldPos.x*3.0 + v_worldPos.y*2.5 + u_time*0.9);
-  vec3 base = mix(cyan, amber, clamp(m, 0.0, 1.0));
-  if (u_hull > 0.5) {
-    float h = pow(rim, 1.6) * 0.55;
-    outColor = vec4(cyan * h * (1.0 + u_pulse), h);
-    return;
-  }
-  vec3 lightDir = normalize(vec3(0.5, 0.8, 0.6));
-  float diff = max(dot(N, lightDir), 0.0);
-  vec3 col = base * (0.35 + 0.55*diff) + mix(cyan, amber, 0.35) * rim * (1.5 + u_pulse*1.2) + vec3(0.75,0.95,1.0)*pow(diff, 8.0)*0.25;
-  outColor = vec4(col, 1.0);
+  float rim = pow(1.0 - ndv, 3.2);
+  vec3 cyan = vec3(0.06, 0.92, 1.00);
+  vec3 amber = vec3(1.00, 0.74, 0.30);
+  vec3 tint = mix(cyan, amber, 0.25 + 0.15 * sin(u_time * 1.4));
+  float alpha = clamp(rim * 0.65, 0.0, 0.85);
+  vec3 col = tint * (1.1 + u_pulse * 0.9);
+  outColor = vec4(col * alpha, alpha);
 }`;
 
   const QUAD_VS = `#version 300 es
@@ -357,11 +373,43 @@ in vec2 v_uv;
 out vec4 outColor;
 void main(){
   vec3 s = texture(u_scene, v_uv).rgb;
-  vec3 b = texture(u_bloomA, v_uv).rgb * 0.9 + texture(u_bloomB, v_uv).rgb * 0.8;
-  vec3 col = s + b * 1.1;
-  col = 1.0 - exp(-col * 1.18);
+  vec3 b = texture(u_bloomA, v_uv).rgb * 0.42 + texture(u_bloomB, v_uv).rgb * 0.34;
+  vec3 col = s + b;
+  col = 1.0 - exp(-col * 1.28);
   outColor = vec4(col, 1.0);
 }`;
+
+  function fiberColorFromMix(mixVal, t) {
+    if (mixVal < 0.70) {
+      // Deep cyan-blue -> electric cyan
+      return [
+        0.05 + (0.12 - 0.05) * t,
+        0.48 + (0.88 - 0.48) * t,
+        0.95 + (1.00 - 0.95) * t,
+      ];
+    }
+    if (mixVal < 0.90) {
+      // Amber gold accent
+      return [
+        0.85 + 0.15 * t,
+        0.54 + 0.18 * t,
+        0.16 + 0.12 * t,
+      ];
+    }
+    // Violet-blue accent
+    return [
+      0.34 + 0.16 * t,
+      0.30 + 0.22 * t,
+      0.92 + 0.08 * t,
+    ];
+  }
+
+  function rotY(p, cosA, sinA, out) {
+    out[0] = p[0] * cosA - p[2] * sinA;
+    out[1] = p[1];
+    out[2] = p[0] * sinA + p[2] * cosA;
+    return out;
+  }
 
   class BrainGraph3D {
     constructor(canvas, onSelect, gl) {
@@ -372,10 +420,12 @@ void main(){
       this.gl = gl;
       this.onSelect = onSelect;
       this.mode = "webgl3d";
+      this.visualMode = "fiber";
       this.labelCanvas = document.getElementById("brain-label-canvas");
       this.labelCtx = this.labelCanvas ? this.labelCanvas.getContext("2d") : null;
       this.hudEl = document.getElementById("brain-hud");
 
+      this.facts = [];
       this.nodes = [];
       this.nodeByKey = new Map();
       this.edges = [];
@@ -385,17 +435,17 @@ void main(){
       this.dragTarget = null;
       this.pointerState = null;
 
-      // Camera
-      this.yaw = 0.45;
-      this.pitch = 0.22;
-      this.dist = 8.2;
+      // Camera: centered 65~72% composition
+      this.yaw = 0.42;
+      this.pitch = 0.20;
+      this.dist = 7.2;
       this.fov = (45 * Math.PI) / 180;
       this.center = [0, 0, 0];
       this.velYaw = 0;
       this.velPitch = 0;
-      this.eye = [0, 0, 8.2];
+      this.eye = [0, 0, 7.2];
       this.view = window.BrainMath.mat4LookAt(this.eye, this.center, [0, 1, 0]);
-      this.proj = window.BrainMath.mat4Perspective(this.fov, 1.5, 0.1, 100.0);
+      this.proj = window.BrainMath.mat4Perspective(this.fov, 1.4, 0.1, 100.0);
 
       // Timing & animation state
       this._startMs = performance.now();
@@ -407,8 +457,9 @@ void main(){
       this._hudLastMs = 0;
       this._lastDrawCalls = 0;
       this.pulseLevel = 0;
-      this.currentAmp = 0.12;
+      this.currentAmp = 0.10;
       this.pulses = [];
+      this._recallHighlightUntil = 0;
       this._disposed = false;
       this._rafId = 0;
 
@@ -423,39 +474,143 @@ void main(){
       this._bloomW = 0;
       this._bloomH = 0;
 
-      // Reusable arrays
-      this._ribbonMesh = new DynamicMesh(60000);
-      this._points = new DynamicPoints(20000);
-      this._tmpPts11 = Array.from({ length: 11 }, () => [0, 0, 0]);
-      this._tmpW11 = new Float32Array(11);
-      this._tmpC11 = Array.from({ length: 11 }, () => [0, 0, 0]);
-      this._tmpA11 = new Float32Array(11);
-      this._tmpPts21 = Array.from({ length: 21 }, () => [0, 0, 0]);
-      this._tmpW21 = new Float32Array(21);
-      this._tmpC21 = Array.from({ length: 21 }, () => [0, 0, 0]);
-      this._tmpA21 = new Float32Array(21);
-      this._ringPts13 = Array.from({ length: 13 }, () => [0, 0, 0]);
-      this._ringW13 = new Float32Array(13);
-      this._ringC13 = Array.from({ length: 13 }, () => [0, 0, 0]);
-      this._ringA13 = new Float32Array(13);
-      this._burstRingPts33 = Array.from({ length: 33 }, () => [0, 0, 0]);
-      this._burstRingW33 = new Float32Array(33);
-      this._burstRingC33 = Array.from({ length: 33 }, () => [0, 0, 0]);
-      this._burstRingA33 = new Float32Array(33);
-      this._rayPts2 = [[0, 0, 0], [0, 0, 0]];
-      this._rayW2 = new Float32Array(2);
-      this._rayC2 = [[0, 0, 0], [0, 0, 0]];
-      this._rayA2 = new Float32Array(2);
-      this._tips = [];
+      // Preallocated geometry pools (zero per-frame allocations)
+      this._ribbonMesh = new DynamicMesh(280000);
+      this._points = new DynamicPoints(24000);
+      this._buf25Pts = Array.from({ length: 25 }, () => [0, 0, 0]);
+      this._buf25W = new Float32Array(25);
+      this._buf25C = Array.from({ length: 25 }, () => [0, 0, 0]);
+      this._buf25A = new Float32Array(25);
+      this._buf12Pts = Array.from({ length: 12 }, () => [0, 0, 0]);
+      this._buf12W = new Float32Array(12);
+      this._buf12C = Array.from({ length: 12 }, () => [0, 0, 0]);
+      this._buf12A = new Float32Array(12);
+      this._bufRingPts = Array.from({ length: 33 }, () => [0, 0, 0]);
+      this._bufRingW = new Float32Array(33);
+      this._bufRingC = Array.from({ length: 33 }, () => [0, 0, 0]);
+      this._bufRingA = new Float32Array(33);
+      this._tmpV0 = [0, 0, 0];
+      this._tmpV1 = [0, 0, 0];
+      this._tmpV2 = [0, 0, 0];
+      this._tmpV3 = [0, 0, 0];
+
+      // Mode A procedural geometry
+      this._initFiberGeometry();
+      // Mode B procedural geometry & impulse pool
+      this._initNeuronGeometry();
+      // Ambient stardust
+      this._initStardust();
 
       this._initGL();
-      this._initPseudopods();
-      this._initStardust();
       this.setFacts([]);
       this._bindEvents();
+      this._bindModeButtons();
 
       this._boundLoop = this._loop.bind(this);
       this._rafId = requestAnimationFrame(this._boundLoop);
+    }
+
+    _initFiberGeometry() {
+      const M = window.BrainMath;
+      this.fibers = M.buildFiberSpecs(480, 20261227);
+      const syn = M.buildSynapseLinks(64, 9001);
+      this.synNodes = syn.nodes;
+      this.synEdges = syn.edges;
+
+      // 110 needle-like curved surface spikes
+      const dirs = M.fibonacciSphere(110);
+      const rng = M.mulberry32(884811);
+      this.spikes = dirs.map((d, i) => {
+        const ref = Math.abs(d[1]) < 0.85 ? [0, 1, 0] : [1, 0, 0];
+        let bend = M.vNorm(M.vCross(d, ref));
+        if (rng() < 0.5) bend = M.vScale(bend, -1);
+        return {
+          dir: d,
+          bendDir: bend,
+          phase: rng() * Math.PI * 2,
+          omega: 0.8 + rng() * 1.6,
+          baseLen: 0.38 + rng() * 0.38,
+          bendAmt: 0.12 + rng() * 0.16,
+          colorMix: i % 5 === 0 ? 0.82 : 0.25,
+        };
+      });
+
+      // Precomputed synapse edge spark phases (~120 active sparks)
+      this.synSparks = [];
+      const rng2 = M.mulberry32(314159);
+      const maxSparks = Math.min(120, this.synEdges.length);
+      for (let i = 0; i < maxSparks; i++) {
+        this.synSparks.push({
+          edgeIdx: Math.floor((i * this.synEdges.length) / Math.max(1, maxSparks)),
+          speed: 0.14 + rng2() * 0.26,
+          offset: rng2(),
+          dirSign: rng2() < 0.5 ? 1 : -1,
+        });
+      }
+    }
+
+    _initNeuronGeometry() {
+      const M = window.BrainMath;
+      const spec = M.buildNeuronSpecs(28, 424242);
+      this.somas = spec.somas;
+      this.dendrites = spec.dendrites;
+      this.axons = spec.axons;
+
+      // Build outgoing adjacency list for cascading action potentials
+      this.somaOutgoing = Array.from({ length: this.somas.length }, () => []);
+      for (let i = 0; i < this.axons.length; i++) {
+        const ax = this.axons[i];
+        this.somaOutgoing[ax.a].push({ axonIdx: i, target: ax.b, dir: 1 });
+        this.somaOutgoing[ax.b].push({ axonIdx: i, target: ax.a, dir: -1 });
+      }
+
+      // Preallocated impulse pool (max 120 concurrent action potentials)
+      this.impulsePool = Array.from({ length: 120 }, () => ({
+        active: false,
+        axonIdx: 0,
+        dir: 1,
+        t: 0,
+        duration: 1.0,
+        targetSoma: 0,
+        hopsLeft: 2,
+        isRecall: false,
+      }));
+      this._nextImpulseAt = 0.05;
+      this._impulseRng = M.mulberry32(778899);
+      // Seed 14 live impulses immediately so first frames already show rich firing activity
+      for (let k = 0; k < 14; k++) {
+        const si = k % this.somas.length;
+        const outs = this.somaOutgoing[si];
+        if (!outs.length) continue;
+        const pick = outs[k % outs.length];
+        const imp = this.impulsePool[k];
+        imp.active = true;
+        imp.axonIdx = pick.axonIdx;
+        imp.dir = pick.dir;
+        imp.t = (k / 14) * 0.85;
+        imp.duration = 0.85 + (k % 5) * 0.14;
+        imp.targetSoma = pick.target;
+        imp.hopsLeft = 2;
+        imp.isRecall = false;
+      }
+    }
+
+    _initStardust() {
+      const M = window.BrainMath;
+      const rng = M.mulberry32(777);
+      this.stardust = [];
+      for (let i = 0; i < 200; i++) {
+        const u = rng() * 2 - 1;
+        const theta = rng() * Math.PI * 2;
+        const rShell = 6.5 + rng() * 10.0;
+        const sr = Math.sqrt(Math.max(0, 1 - u * u));
+        this.stardust.push({
+          basePos: [Math.cos(theta) * sr * rShell, u * rShell, Math.sin(theta) * sr * rShell],
+          alpha: 0.10 + rng() * 0.14,
+          size: 1.8 + rng() * 1.6,
+          phase: rng() * Math.PI * 2,
+        });
+      }
     }
 
     _initGL() {
@@ -468,11 +623,10 @@ void main(){
         amp: gl.getUniformLocation(this.progCore, "u_amp"),
         radius: gl.getUniformLocation(this.progCore, "u_radius"),
         eye: gl.getUniformLocation(this.progCore, "u_eye"),
-        hull: gl.getUniformLocation(this.progCore, "u_hull"),
         pulse: gl.getUniformLocation(this.progCore, "u_pulse"),
       };
 
-      const sphere = createSphereMesh(96, 96);
+      const sphere = createSphereMesh(32, 32);
       this.coreIndexCount = sphere.indices.length;
       this.coreVao = gl.createVertexArray();
       this.coreVbo = gl.createBuffer();
@@ -652,55 +806,63 @@ void main(){
       this.useFloatFBO = false;
     }
 
-    _initPseudopods() {
-      const M = window.BrainMath;
-      const dirs = M.fibonacciSphere(96);
-      const rng = M.mulberry32(20261227);
-      const cyan = [0.0, 0.88, 1.0];
-      const amber = [0.98, 0.70, 0.26];
-      const tipColor = [0.75, 0.98, 1.0];
-      this.pseudopods = dirs.map((d, i) => {
-        const ref = Math.abs(d[1]) < 0.85 ? [0, 1, 0] : [1, 0, 0];
-        let bend = M.vNorm(M.vCross(d, ref));
-        if (rng() < 0.5) bend = M.vScale(bend, -1);
-        const mixT = (i % 3) * 0.4;
-        return {
-          dir: d,
-          bendDir: bend,
-          phase: rng() * Math.PI * 2,
-          omega: 0.5 + rng() * 1.1,
-          L0: 0.38 + rng() * 0.48,
-          rootColor: M.vLerp(cyan, amber, mixT),
-          tipColor: tipColor,
-        };
-      });
+    _bindModeButtons() {
+      this._modeBtns = Array.from(document.querySelectorAll("[data-brain-mode]"));
+      this._onModeBtnClick = (e) => {
+        e.stopPropagation();
+        const btn = e.currentTarget;
+        const target = btn && btn.getAttribute("data-brain-mode");
+        if (target) this.setVisualMode(target);
+      };
+      this._onModeBtnStop = (e) => {
+        e.stopPropagation();
+      };
+      for (const btn of this._modeBtns) {
+        btn.addEventListener("pointerdown", this._onModeBtnStop);
+        btn.addEventListener("click", this._onModeBtnClick);
+      }
+      this._syncModeButtons();
     }
 
-    _initStardust() {
-      const M = window.BrainMath;
-      const rng = M.mulberry32(777);
-      this.stardust = [];
-      for (let i = 0; i < 260; i++) {
-        const u = rng() * 2 - 1;
-        const theta = rng() * Math.PI * 2;
-        const rShell = 7.0 + rng() * 11.0;
-        const sr = Math.sqrt(Math.max(0, 1 - u * u));
-        this.stardust.push({
-          basePos: [Math.cos(theta) * sr * rShell, u * rShell, Math.sin(theta) * sr * rShell],
-          alpha: 0.12 + rng() * 0.16,
-          size: 4.0 + rng() * 6.0,
-          phase: rng() * Math.PI * 2,
-        });
+    _syncModeButtons() {
+      if (!this._modeBtns) return;
+      for (const btn of this._modeBtns) {
+        const m = btn.getAttribute("data-brain-mode");
+        const active = m === this.visualMode;
+        btn.classList.toggle("active", active);
+        btn.style.borderColor = active ? "rgba(0, 229, 255, 0.9)" : "rgba(148, 163, 184, 0.28)";
+        btn.style.color = active ? "#e0fbff" : "rgba(168, 200, 224, 0.65)";
+        btn.style.background = active ? "rgba(0, 229, 255, 0.16)" : "rgba(8, 15, 30, 0.55)";
+        btn.style.boxShadow = active ? "0 0 10px rgba(0, 229, 255, 0.35)" : "none";
       }
+    }
+
+    setVisualMode(mode) {
+      const next = mode === "neuron" ? "neuron" : "fiber";
+      this.visualMode = next;
+      this.pulses.length = 0;
+      this._syncModeButtons();
+      this._hudLastMs = 0;
+    }
+
+    getVisualMode() {
+      return this.visualMode;
+    }
+
+    nowSec() {
+      return (performance.now() - this._startMs) * 0.001;
     }
 
     setFacts(facts) {
       const M = window.BrainMath;
-      const nowSec = (performance.now() - this._startMs) * 0.001;
+      const nowSec = this.nowSec();
       const prevMap = this.nodeByKey || new Map();
       const nextMap = new Map();
       const nodes = [];
       const edges = [];
+
+      const list = Array.isArray(facts) ? facts : [];
+      this.facts = list;
 
       let hub = prevMap.get("hub");
       if (!hub) {
@@ -710,14 +872,13 @@ void main(){
           kind: "hub",
           type: "hub",
           category: "hub",
-          label: "NEURAL CORE",
+          label: "",
           full: "NEURAL CORE",
           color: hexToRgb01(CAT_COLORS.hub),
           pos: [0, 0, 0],
           vel: [0, 0, 0],
           anchor: [0, 0, 0],
           fixed: true,
-          restScale: 1,
           bornAt: nowSec - 1,
           seed: 0.1,
           flashUntil: 0,
@@ -726,84 +887,42 @@ void main(){
       nodes.push(hub);
       nextMap.set("hub", hub);
 
-      const list = Array.isArray(facts) ? facts : [];
-      const cats = [];
-      const catSeen = new Set();
-      for (const f of list) {
-        const c = (f && f.category) || "general";
-        if (!catSeen.has(c)) {
-          catSeen.add(c);
-          cats.push(c);
-        }
-      }
-
-      const catDirs = M.fibonacciSphere(Math.max(1, cats.length));
-      const catNodes = new Map();
-      cats.forEach((cat, idx) => {
-        const key = `cat_${cat}`;
-        const col = hexToRgb01(CAT_COLORS[cat] || CAT_COLORS.general);
-        const baseDir = catDirs[idx] || [1, 0, 0];
-        const rng = M.mulberry32((idx + 1) * 9187);
-        const dir = M.vNorm([
-          baseDir[0] + (rng() - 0.5) * 0.25,
-          baseDir[1] + (rng() - 0.5) * 0.25,
-          baseDir[2] + (rng() - 0.5) * 0.25,
-        ]);
-        const anchor = M.vScale(dir, 3.3);
-        let cn = prevMap.get(key);
-        if (cn) {
-          cn.label = String(cat).toUpperCase();
-          cn.color = col;
-          cn.anchor = anchor;
-        } else {
-          cn = {
-            key,
-            id: key,
-            kind: "cat",
-            type: cat,
-            category: cat,
-            label: String(cat).toUpperCase(),
-            full: String(cat),
-            color: col,
-            pos: [anchor[0] + (rng() - 0.5) * 0.3, anchor[1] + (rng() - 0.5) * 0.3, anchor[2] + (rng() - 0.5) * 0.3],
-            vel: [0, 0, 0],
-            anchor,
-            fixed: false,
-            restScale: 1,
-            bornAt: nowSec,
-            seed: rng() * 100,
-            flashUntil: 0,
-          };
-        }
-        nodes.push(cn);
-        nextMap.set(key, cn);
-        catNodes.set(cat, cn);
-        edges.push({
-          a: hub,
-          b: cn,
-          restLen: 3.0,
-          kind: "cat",
-          phase: (idx * 0.37) % 1,
-          speedBase: 0.16 + ((idx * 17) % 13) * 0.009,
-          ctrl: [0, 0, 0],
-        });
-      });
-
+      const factDirs = M.fibonacciSphere(Math.max(1, list.length));
       list.forEach((f, idx) => {
         if (!f) return;
         const cat = f.category || "general";
-        const cn = catNodes.get(cat);
-        if (!cn) return;
         const fid = f.id;
         const key = `f_${fid}`;
         const text = String(f.content || "");
         const col = hexToRgb01(CAT_COLORS[cat] || CAT_COLORS.general);
         const rng = M.mulberry32((Number(fid) || idx + 1) * 2654435761);
-        const u = rng() * 2 - 1;
-        const th = rng() * Math.PI * 2;
-        const sr = Math.sqrt(Math.max(0, 1 - u * u));
-        const offDir = [Math.cos(th) * sr, u, Math.sin(th) * sr];
-        const anchor = M.vAdd(cn.anchor, M.vScale(offDir, 0.7 + ((Number(fid) || idx) % 5) * 0.18));
+        const baseD = list.length === 1 ? M.vNorm([0.82, 0.36, 0.45]) : factDirs[idx];
+        const dir = M.vNorm([
+          baseD[0] + (rng() - 0.5) * 0.18,
+          baseD[1] * 0.78 + (rng() - 0.5) * 0.14,
+          baseD[2] + (rng() - 0.5) * 0.18,
+        ]);
+        const rad = 2.40 + (idx % 4) * 0.15;
+        const anchor = M.vScale(dir, rad);
+
+        // Pick 5 surface fiber anchor directions near this fact's direction
+        const tetherAnchors = [];
+        for (let t = 0; t < 5; t++) {
+          const td = M.vNorm([
+            dir[0] + (rng() - 0.5) * 0.65,
+            dir[1] + (rng() - 0.5) * 0.65,
+            dir[2] + (rng() - 0.5) * 0.65,
+          ]);
+          tetherAnchors.push(M.vScale(td, 1.12));
+        }
+
+        // Nearest 3 somas for Mode B axon attachment
+        const somaDists = this.somas
+          .map((s, si) => ({ si, d: M.vLen(M.vSub(s.basePos, anchor)) }))
+          .sort((a, b) => a.d - b.d)
+          .slice(0, 3)
+          .map((x) => x.si);
+
         let fn = prevMap.get(key);
         if (fn) {
           fn.label = text.slice(0, 16);
@@ -812,6 +931,8 @@ void main(){
           fn.category = cat;
           fn.color = col;
           fn.anchor = anchor;
+          fn.tetherAnchors = tetherAnchors;
+          fn.nearestSomas = somaDists;
         } else {
           fn = {
             key,
@@ -823,11 +944,12 @@ void main(){
             label: text.slice(0, 16),
             full: text,
             color: col,
-            pos: M.vAdd(cn.pos, M.vScale(offDir, 0.3)),
+            pos: M.vScale(dir, rad * 0.85),
             vel: [0, 0, 0],
             anchor,
+            tetherAnchors,
+            nearestSomas: somaDists,
             fixed: false,
-            restScale: 1,
             bornAt: nowSec,
             seed: rng() * 100,
             flashUntil: 0,
@@ -835,15 +957,7 @@ void main(){
         }
         nodes.push(fn);
         nextMap.set(key, fn);
-        edges.push({
-          a: cn,
-          b: fn,
-          restLen: 1.05,
-          kind: "fact",
-          phase: ((idx + 3) * 0.29) % 1,
-          speedBase: 0.17 + ((idx * 19) % 11) * 0.01,
-          ctrl: [0, 0, 0],
-        });
+        edges.push({ a: hub, b: fn, restLen: rad, kind: "fact" });
       });
 
       this.nodes = nodes;
@@ -853,16 +967,27 @@ void main(){
         this.dragNode = null;
         this.dragTarget = null;
       }
-      if (this.hoverNode && !nextMap.has(this.hoverNode.key)) {
-        this.hoverNode = null;
-      }
-      if (this.selectedNode && !nextMap.has(this.selectedNode.key)) {
-        this.selectedNode = null;
-      }
+      if (this.hoverNode && !nextMap.has(this.hoverNode.key)) this.hoverNode = null;
+      if (this.selectedNode && !nextMap.has(this.selectedNode.key)) this.selectedNode = null;
+      this._hudLastMs = 0;
     }
 
-    nowSec() {
-      return (performance.now() - this._startMs) * 0.001;
+    _spawnImpulse(axonIdx, dir, targetSoma, hopsLeft, isRecall) {
+      for (let i = 0; i < this.impulsePool.length; i++) {
+        const imp = this.impulsePool[i];
+        if (!imp.active) {
+          imp.active = true;
+          imp.axonIdx = axonIdx;
+          imp.dir = dir;
+          imp.t = 0;
+          imp.duration = isRecall ? 0.55 : 0.80 + this._impulseRng() * 0.65;
+          imp.targetSoma = targetSoma;
+          imp.hopsLeft = hopsLeft;
+          imp.isRecall = !!isRecall;
+          return true;
+        }
+      }
+      return false;
     }
 
     pulseRecall(factIds) {
@@ -884,16 +1009,31 @@ void main(){
       const now = this.nowSec();
       this.pulses.push({ start: now, targets });
       this.pulseLevel = 1.0;
+      this._recallHighlightUntil = Math.max(this._recallHighlightUntil, now + 1.4);
       for (const t of targets) {
-        t.flashUntil = Math.max(t.flashUntil || 0, now + 1.9);
+        t.flashUntil = Math.max(t.flashUntil || 0, now + 1.5);
+        // In Mode B, kick off 3-hop cascading action-potential wave from connected somas
+        if (this.visualMode === "neuron" && Array.isArray(t.nearestSomas)) {
+          for (const si of t.nearestSomas) {
+            if (this.somas[si]) this.somas[si].activation = 1.0;
+            const outs = this.somaOutgoing[si] || [];
+            for (let k = 0; k < Math.min(2, outs.length); k++) {
+              this._spawnImpulse(outs[k].axonIdx, outs[k].dir, outs[k].target, 3, true);
+            }
+          }
+        }
       }
     }
 
     getStats() {
+      const factCount = Math.max(0, this.nodes.length - 1);
       return {
         mode: "webgl3d",
-        nodes: this.nodes.length,
-        edges: this.edges.length,
+        visualMode: this.visualMode,
+        nodes: this.visualMode === "fiber" ? this.synNodes.length + factCount : this.somas.length + factCount,
+        edges: this.visualMode === "fiber" ? this.synEdges.length : this.axons.length,
+        fibers: this.fibers.length,
+        facts: factCount,
         fps: this.fps,
         drawCalls: this._lastDrawCalls,
         bloom: this.bloomEnabled,
@@ -903,29 +1043,20 @@ void main(){
 
     _pickNode(cssX, cssY, width, height) {
       const M = window.BrainMath;
-      let bestFact = null;
-      let bestFactDist = 24;
-      let bestAny = null;
-      let bestAnyDist = 24;
+      let best = null;
+      let bestDist = 22;
       for (let i = 0; i < this.nodes.length; i++) {
         const n = this.nodes[i];
-        if (n.kind === "hub") continue;
+        if (n.kind !== "fact") continue;
         const proj = M.projectToScreen(n.pos, this.view, this.proj, width, height);
         if (proj.behind) continue;
         const d = Math.hypot(proj.x - cssX, proj.y - cssY);
-        if (d < bestAnyDist) {
-          bestAnyDist = d;
-          bestAny = n;
-        }
-        if (n.kind === "fact" && d < bestFactDist) {
-          bestFactDist = d;
-          bestFact = n;
+        if (d < bestDist) {
+          bestDist = d;
+          best = n;
         }
       }
-      if (bestFact && (!bestAny || bestFactDist <= bestAnyDist + 5)) {
-        return bestFact;
-      }
-      return bestAny;
+      return best;
     }
 
     _bindEvents() {
@@ -999,8 +1130,7 @@ void main(){
         const isUp = e && e.type === "pointerup";
         if (isUp && !ps.moved && ps.hitNode && ps.hitNode.factId != null) {
           this.selectedNode = ps.hitNode;
-          const nowSec = (performance.now() - this._startMs) * 0.001;
-          ps.hitNode.flashUntil = nowSec + 0.6;
+          ps.hitNode.flashUntil = this.nowSec() + 0.7;
           if (typeof this.onSelect === "function") {
             this.onSelect({
               type: ps.hitNode.category,
@@ -1032,356 +1162,549 @@ void main(){
 
     _stepPhysics(tSec) {
       const M = window.BrainMath;
-      const nodes = this.nodes;
-      const nLen = nodes.length;
-      const repLimit = Math.min(nLen, 160);
-
-      for (let i = 0; i < repLimit; i++) {
-        const a = nodes[i];
-        for (let j = i + 1; j < repLimit; j++) {
-          const b = nodes[j];
-          const dx = b.pos[0] - a.pos[0];
-          const dy = b.pos[1] - a.pos[1];
-          const dz = b.pos[2] - a.pos[2];
-          const d2 = dx * dx + dy * dy + dz * dz;
-          const d = Math.max(0.3, Math.sqrt(d2));
-          const invD = 1.0 / d;
-          const rep = (0.18 / Math.max(d2, 0.09)) * 0.015;
-          const fx = dx * invD * rep;
-          const fy = dy * invD * rep;
-          const fz = dz * invD * rep;
-          if (!a.fixed) {
-            a.vel[0] -= fx; a.vel[1] -= fy; a.vel[2] -= fz;
-          }
-          if (!b.fixed) {
-            b.vel[0] += fx; b.vel[1] += fy; b.vel[2] += fz;
-          }
-        }
-      }
-
-      for (let i = 0; i < this.edges.length; i++) {
-        const e = this.edges[i];
-        const a = e.a, b = e.b;
-        const dx = b.pos[0] - a.pos[0];
-        const dy = b.pos[1] - a.pos[1];
-        const dz = b.pos[2] - a.pos[2];
-        const d = Math.max(1e-4, Math.hypot(dx, dy, dz));
-        const k = e.kind === "cat" ? 0.025 : 0.04;
-        const f = (d - e.restLen) * k * 0.5;
-        const ux = dx / d, uy = dy / d, uz = dz / d;
-        if (!a.fixed) {
-          a.vel[0] += ux * f; a.vel[1] += uy * f; a.vel[2] += uz * f;
-        }
-        if (!b.fixed) {
-          b.vel[0] -= ux * f; b.vel[1] -= uy * f; b.vel[2] -= uz * f;
-        }
-      }
-
       const dragging = this.dragNode && this.pointerState && this.pointerState.moved && this.dragTarget;
-      for (let i = 0; i < nLen; i++) {
-        const n = nodes[i];
+      const spin = tSec * 0.06;
+      const cs = Math.cos(spin), sn = Math.sin(spin);
+
+      for (let i = 0; i < this.nodes.length; i++) {
+        const n = this.nodes[i];
         if (n.fixed) continue;
         if (dragging && n === this.dragNode) {
           const toTgt = M.vSub(this.dragTarget, n.pos);
           n.vel[0] = (n.vel[0] * 0.5 + toTgt[0] * 0.35) * 0.8;
           n.vel[1] = (n.vel[1] * 0.5 + toTgt[1] * 0.35) * 0.8;
           n.vel[2] = (n.vel[2] * 0.5 + toTgt[2] * 0.35) * 0.8;
-          n.pos[0] += n.vel[0];
-          n.pos[1] += n.vel[1];
-          n.pos[2] += n.vel[2];
+          n.pos[0] += n.vel[0]; n.pos[1] += n.vel[1]; n.pos[2] += n.vel[2];
           continue;
         }
-        // Weak anchor spring
-        n.vel[0] += (n.anchor[0] - n.pos[0]) * 0.014 * 0.5;
-        n.vel[1] += (n.anchor[1] - n.pos[1]) * 0.014 * 0.5;
-        n.vel[2] += (n.anchor[2] - n.pos[2]) * 0.014 * 0.5;
-        // Organic gentle drift
-        n.vel[0] += Math.sin(tSec * 0.9 + n.seed) * 0.0025;
-        n.vel[1] += Math.cos(tSec * 0.7 + n.seed) * 0.0025;
-        n.vel[2] += Math.sin(tSec * 1.1 + n.seed * 1.3) * 0.0025;
-        // Damping & speed clamp
-        n.vel[0] *= 0.91;
-        n.vel[1] *= 0.91;
-        n.vel[2] *= 0.91;
-        const sp = Math.hypot(n.vel[0], n.vel[1], n.vel[2]);
-        if (sp > 0.06) {
-          const sc = 0.06 / sp;
-          n.vel[0] *= sc; n.vel[1] *= sc; n.vel[2] *= sc;
-        }
-        n.pos[0] += n.vel[0];
-        n.pos[1] += n.vel[1];
-        n.pos[2] += n.vel[2];
+        // Gently rotate anchor with core spin
+        const ax = n.anchor[0] * cs - n.anchor[2] * sn;
+        const ay = n.anchor[1] + Math.sin(tSec * 0.8 + n.seed) * 0.06;
+        const az = n.anchor[0] * sn + n.anchor[2] * cs;
+        n.vel[0] += (ax - n.pos[0]) * 0.04;
+        n.vel[1] += (ay - n.pos[1]) * 0.04;
+        n.vel[2] += (az - n.pos[2]) * 0.04;
+        n.vel[0] *= 0.86; n.vel[1] *= 0.86; n.vel[2] *= 0.86;
+        n.pos[0] += n.vel[0]; n.pos[1] += n.vel[1]; n.pos[2] += n.vel[2];
       }
     }
 
-    _buildFrameGeometry(tSec) {
+    _pushCameraRing(center, radius, width, color, alpha, segments) {
+      const M = window.BrainMath;
+      const segs = Math.min(32, segments || 24);
+      const toEye = M.vNorm(M.vSub(this.eye, center));
+      let rRight = M.vCross(toEye, [0, 1, 0]);
+      if (M.vLen(rRight) < 1e-4) rRight = M.vCross(toEye, [1, 0, 0]);
+      rRight = M.vNorm(rRight);
+      const rUp = M.vCross(rRight, toEye);
+      const rPts = this._bufRingPts;
+      const rW = this._bufRingW;
+      const rC = this._bufRingC;
+      const rA = this._bufRingA;
+      for (let k = 0; k <= segs; k++) {
+        const a = (k / segs) * Math.PI * 2;
+        const ca = Math.cos(a) * radius;
+        const sa = Math.sin(a) * radius;
+        rPts[k][0] = center[0] + rRight[0] * ca + rUp[0] * sa;
+        rPts[k][1] = center[1] + rRight[1] * ca + rUp[1] * sa;
+        rPts[k][2] = center[2] + rRight[2] * ca + rUp[2] * sa;
+        rW[k] = width;
+        rC[k][0] = color[0]; rC[k][1] = color[1]; rC[k][2] = color[2];
+        rA[k] = alpha;
+      }
+      this._ribbonMesh.pushRibbon(rPts, segs + 1, rW, rC, rA, this.eye);
+    }
+
+    _pushGyroRing(radius, width, color, alpha, rotX, rotYAng, rotZ) {
+      const segs = 32;
+      const rPts = this._bufRingPts;
+      const rW = this._bufRingW;
+      const rC = this._bufRingC;
+      const rA = this._bufRingA;
+      const cx = Math.cos(rotX), sx = Math.sin(rotX);
+      const cy = Math.cos(rotYAng), sy = Math.sin(rotYAng);
+      const cz = Math.cos(rotZ), sz = Math.sin(rotZ);
+      for (let k = 0; k <= segs; k++) {
+        const a = (k / segs) * Math.PI * 2;
+        const x0 = Math.cos(a) * radius;
+        const y0 = Math.sin(a) * radius;
+        const z0 = 0;
+        // Rotate Z -> X -> Y
+        const x1 = x0 * cz - y0 * sz;
+        const y1 = x0 * sz + y0 * cz;
+        const y2 = y1 * cx - z0 * sx;
+        const z2 = y1 * sx + z0 * cx;
+        rPts[k][0] = x1 * cy - z2 * sy;
+        rPts[k][1] = y2;
+        rPts[k][2] = x1 * sy + z2 * cy;
+        rW[k] = width;
+        rC[k][0] = color[0]; rC[k][1] = color[1]; rC[k][2] = color[2];
+        rA[k] = alpha;
+      }
+      this._ribbonMesh.pushRibbon(rPts, segs + 1, rW, rC, rA, this.eye);
+    }
+
+    _buildFiberModeGeometry(tSec) {
       const M = window.BrainMath;
       const mesh = this._ribbonMesh;
       const pts = this._points;
-      mesh.reset();
-      pts.reset();
-      this._tips.length = 0;
+      const spin = tSec * 0.06;
+      const cs = Math.cos(spin), sn = Math.sin(spin);
+      const recallBoost = tSec < this._recallHighlightUntil ? 0.35 * ((this._recallHighlightUntil - tSec) / 1.4) : 0;
 
-      // 1. 96 pseudopods glued to displaced core surface
-      const tmpPts = this._tmpPts11;
-      const tmpW = this._tmpW11;
-      const tmpC = this._tmpC11;
-      const tmpA = this._tmpA11;
-      for (let i = 0; i < this.pseudopods.length; i++) {
-        const p = this.pseudopods[i];
-        const d = p.dir;
-        const len = p.L0 * (0.65 + 0.35 * Math.sin(tSec * p.omega + p.phase)) * (1.0 + 0.45 * this.pulseLevel);
-        const rRoot = 1.35 * M.coreDisplaceDir(d, tSec, this.currentAmp);
-        const bendWave = 0.10 * Math.sin(tSec * 1.4 + p.phase);
-        for (let k = 0; k <= 10; k++) {
-          const s = k * 0.1;
-          const r = rRoot + len * s;
-          const b = bendWave * s * s;
-          tmpPts[k][0] = d[0] * r + p.bendDir[0] * b;
-          tmpPts[k][1] = d[1] * r + p.bendDir[1] * b;
-          tmpPts[k][2] = d[2] * r + p.bendDir[2] * b;
-          tmpW[k] = 0.020 * (1.0 - s) + 0.003;
-          tmpA[k] = 0.80 * (1.0 - s) + 0.18;
-          tmpC[k][0] = p.rootColor[0] + (p.tipColor[0] - p.rootColor[0]) * s;
-          tmpC[k][1] = p.rootColor[1] + (p.tipColor[1] - p.rootColor[1]) * s;
-          tmpC[k][2] = p.rootColor[2] + (p.tipColor[2] - p.rootColor[2]) * s;
+      // 1. 3 ultra-fine concentric gyroscopic rings + luminous center star pinpoint
+      const b1 = 0.96 + 0.04 * Math.sin(tSec * 1.4);
+      const b2 = 0.96 + 0.04 * Math.sin(tSec * 1.1 + 1.5);
+      const b3 = 0.96 + 0.04 * Math.sin(tSec * 0.9 + 3.0);
+      this._pushGyroRing(0.26 * b1, 0.0038, [0.18, 0.94, 1.0], 0.52, tSec * 0.45, tSec * 0.30, 0.3);
+      this._pushGyroRing(0.38 * b2, 0.0034, [1.0, 0.74, 0.30], 0.38, -tSec * 0.32 + 1.1, tSec * 0.22, 0.9);
+      this._pushGyroRing(0.52 * b3, 0.0030, [0.12, 0.80, 1.0], 0.30, tSec * 0.20 + 2.1, -tSec * 0.28, 1.6);
+      pts.push([0, 0, 0], [1.6, 2.0, 2.2], 0.95, 11.0 + this.pulseLevel * 4.0);
+
+      // Rhythmic spring-damped tension wave every 2.8s
+      const cycleT = tSec % 2.8;
+      const springWave = Math.exp(-cycleT * 3.0) * Math.cos(cycleT * 9.0);
+      const segs = 22;
+      const fPts = this._buf25Pts;
+      const fW = this._buf25W;
+      const fC = this._buf25C;
+      const fA = this._buf25A;
+      const tPts = this._buf12Pts;
+      const tW = this._buf12W;
+      const tC = this._buf12C;
+      const tA = this._buf12A;
+      const p0r = this._tmpV0;
+      const p1r = this._tmpV1;
+      const cr = this._tmpV2;
+
+      // 2. 480 3D Bezier optical fibers + ~520 moving HDR signal packets with comet tails
+      for (let i = 0; i < this.fibers.length; i++) {
+        const fb = this.fibers[i];
+        rotY(fb.p0, cs, sn, p0r);
+        rotY(fb.p1, cs, sn, p1r);
+        rotY(fb.c, cs, sn, cr);
+
+        // Lissajous sway + spring-damped stretch wave
+        const sw1 = Math.sin(tSec * fb.freq + fb.phase) * fb.amp;
+        const sw2 = Math.cos(tSec * fb.freq * 0.73 + fb.phase * 1.3) * fb.amp * 0.75;
+        const ax1 = fb.swayAxis1;
+        const ax2 = fb.swayAxis2;
+        const groupStretch = 1.0 + (fb.pulseGroup === Math.floor(tSec / 2.8) % 5 ? 0.22 * Math.max(-0.2, springWave) : 0.06 * Math.sin(tSec * 1.1 + fb.phase)) + 0.14 * this.pulseLevel;
+        cr[0] = cr[0] * groupStretch + (ax1[0] * cs - ax1[2] * sn) * sw1 + (ax2[0] * cs - ax2[2] * sn) * sw2;
+        cr[1] = cr[1] * groupStretch + ax1[1] * sw1 + ax2[1] * sw2;
+        cr[2] = cr[2] * groupStretch + (ax1[0] * sn + ax1[2] * cs) * sw1 + (ax2[0] * sn + ax2[2] * cs) * sw2;
+
+        const baseA = Math.min(0.46, fb.baseAlpha * 1.18 + recallBoost * 0.25);
+        for (let k = 0; k <= segs; k++) {
+          const s = k / segs;
+          const inv = 1.0 - s;
+          const inv2 = inv * inv;
+          const st2 = 2.0 * inv * s;
+          const s2 = s * s;
+          fPts[k][0] = p0r[0] * inv2 + cr[0] * st2 + p1r[0] * s2;
+          fPts[k][1] = p0r[1] * inv2 + cr[1] * st2 + p1r[1] * s2;
+          fPts[k][2] = p0r[2] * inv2 + cr[2] * st2 + p1r[2] * s2;
+          fW[k] = 0.0048 * (1.0 - 0.62 * s);
+          const env = Math.sin(Math.PI * s);
+          fA[k] = baseA * Math.pow(Math.max(0, env), 1.2);
+          const col = fiberColorFromMix(fb.colorMix, s);
+          fC[k][0] = col[0]; fC[k][1] = col[1]; fC[k][2] = col[2];
         }
-        mesh.pushRibbon(tmpPts, tmpW, tmpC, tmpA, this.eye);
-        const tip = tmpPts[10];
-        pts.push(tip, p.tipColor, 0.5 + 0.5 * Math.sin(tSec * 3.0 + p.phase), 6.5);
+        mesh.pushRibbon(fPts, segs + 1, fW, fC, fA, this.eye);
+
+        // Moving signal light packets gliding strictly along B(u)
+        if (fb.hasPacket) {
+          const pCount = fb.secondPacket ? 2 : 1;
+          for (let pk = 0; pk < pCount; pk++) {
+            const rawU = fract(tSec * fb.speed + fb.packetOffset + pk * 0.5);
+            const uHead = fb.dirSign > 0 ? rawU : 1.0 - rawU;
+            const headPos = M.bezier3(p0r, cr, p1r, uHead);
+            const isGold = fb.colorMix >= 0.70 && fb.colorMix < 0.90;
+            const headCol = isGold ? [2.1, 1.55, 0.72] : [1.45, 1.95, 2.20];
+            const tailCol = isGold ? [1.00, 0.72, 0.28] : [0.16, 0.92, 1.00];
+            pts.push(headPos, headCol, 0.96, 4.6 + (i % 3) * 0.45);
+
+            // 7-point tapered comet tail ribbon
+            for (let tk = 0; tk < 8; tk++) {
+              const fracT = tk / 7;
+              const uu = Math.max(0.0, Math.min(1.0, uHead - fb.dirSign * tk * 0.017));
+              const inv = 1.0 - uu;
+              tPts[tk][0] = p0r[0] * inv * inv + cr[0] * 2 * inv * uu + p1r[0] * uu * uu;
+              tPts[tk][1] = p0r[1] * inv * inv + cr[1] * 2 * inv * uu + p1r[1] * uu * uu;
+              tPts[tk][2] = p0r[2] * inv * inv + cr[2] * 2 * inv * uu + p1r[2] * uu * uu;
+              tW[tk] = 0.0062 * (1.0 - fracT);
+              tA[tk] = 0.66 * (1.0 - fracT);
+              tC[tk][0] = tailCol[0]; tC[tk][1] = tailCol[1]; tC[tk][2] = tailCol[2];
+            }
+            mesh.pushRibbon(tPts, 8, tW, tC, tA, this.eye);
+          }
+        }
       }
 
-      // 2. Category ganglion camera-facing rings (12 segments)
-      const camFwd = M.vNorm(M.vSub(this.center, this.eye));
-      let camRight = M.vCross(camFwd, [0, 1, 0]);
-      if (M.vLen(camRight) < 1e-4) camRight = M.vCross(camFwd, [1, 0, 0]);
-      camRight = M.vNorm(camRight);
-      const camUp = M.vCross(camRight, camFwd);
-      const rPts = this._ringPts13;
-      const rW = this._ringW13;
-      const rC = this._ringC13;
-      const rA = this._ringA13;
+      // 3. 110 fine curved surface needle spikes + tiny 3px pinpoint stars
+      for (let i = 0; i < this.spikes.length; i++) {
+        const sp = this.spikes[i];
+        rotY(sp.dir, cs, sn, p0r);
+        rotY(sp.bendDir, cs, sn, p1r);
+        const stretch = 0.25 + 0.60 * (0.5 + 0.5 * Math.sin(tSec * sp.omega + sp.phase));
+        const len = sp.baseLen * stretch * (1.0 + 0.35 * this.pulseLevel);
+        const bendWave = sp.bendAmt * Math.sin(tSec * 1.2 + sp.phase);
+
+        const s0 = [p0r[0] * 1.12, p0r[1] * 1.12, p0r[2] * 1.12];
+        const s3 = [p0r[0] * (1.12 + len) + p1r[0] * bendWave, p0r[1] * (1.12 + len) + p1r[1] * bendWave, p0r[2] * (1.12 + len) + p1r[2] * bendWave];
+        const s1 = [p0r[0] * (1.12 + len * 0.35) + p1r[0] * bendWave * 0.25, p0r[1] * (1.12 + len * 0.35) + p1r[1] * bendWave * 0.25, p0r[2] * (1.12 + len * 0.35) + p1r[2] * bendWave * 0.25];
+        const s2 = [p0r[0] * (1.12 + len * 0.72) + p1r[0] * bendWave * 0.75, p0r[1] * (1.12 + len * 0.72) + p1r[1] * bendWave * 0.75, p0r[2] * (1.12 + len * 0.72) + p1r[2] * bendWave * 0.75];
+
+        const baseCol = fiberColorFromMix(sp.colorMix, 0.78);
+        for (let k = 0; k <= 8; k++) {
+          const u = k / 8;
+          const pt = M.bezier4(s0, s1, s2, s3, u);
+          tPts[k][0] = pt[0]; tPts[k][1] = pt[1]; tPts[k][2] = pt[2];
+          tW[k] = 0.0046 * (1.0 - u) + 0.0005;
+          tA[k] = 0.50 * (1.0 - u) + 0.16;
+          tC[k][0] = baseCol[0]; tC[k][1] = baseCol[1]; tC[k][2] = baseCol[2];
+        }
+        mesh.pushRibbon(tPts, 9, tW, tC, tA, this.eye);
+        pts.push(s3, [1.4, 1.9, 2.1], 0.65 + 0.35 * Math.sin(tSec * 2.6 + sp.phase), 3.8);
+      }
+
+      // 4. 64 ambient synapse micro-nodes + ~200 fine curved synapse links (NO text labels!)
+      const synWorld = this.synNodes.map((snNode) => {
+        const breath = 1.0 + 0.025 * Math.sin(tSec * 0.9 + snNode.phase);
+        const rx = (snNode.basePos[0] * cs - snNode.basePos[2] * sn) * breath;
+        const ry = snNode.basePos[1] * breath;
+        const rz = (snNode.basePos[0] * sn + snNode.basePos[2] * cs) * breath;
+        const col = snNode.colorMix > 0.78 ? [0.95, 0.68, 0.28] : [0.18, 0.76, 0.98];
+        pts.push([rx, ry, rz], col, 0.62, 2.5);
+        return [rx, ry, rz];
+      });
+
+      const synCtrl = [];
+      for (let i = 0; i < this.synEdges.length; i++) {
+        const [aIdx, bIdx] = this.synEdges[i];
+        const aP = synWorld[aIdx];
+        const bP = synWorld[bIdx];
+        const midX = (aP[0] + bP[0]) * 0.5;
+        const midY = (aP[1] + bP[1]) * 0.5;
+        const midZ = (aP[2] + bP[2]) * 0.5;
+        const ml = Math.max(1e-4, Math.hypot(midX, midY, midZ));
+        const arch = 0.10;
+        const cPt = [midX + (midX / ml) * arch, midY + (midY / ml) * arch, midZ + (midZ / ml) * arch];
+        synCtrl.push(cPt);
+        const col = i % 5 === 0 ? [0.85, 0.62, 0.25] : [0.12, 0.66, 0.92];
+        const linkA = 0.16 + (i % 3) * 0.028 + recallBoost * 0.18;
+        for (let k = 0; k <= 8; k++) {
+          const u = k / 8;
+          const inv = 1.0 - u;
+          tPts[k][0] = aP[0] * inv * inv + cPt[0] * 2 * inv * u + bP[0] * u * u;
+          tPts[k][1] = aP[1] * inv * inv + cPt[1] * 2 * inv * u + bP[1] * u * u;
+          tPts[k][2] = aP[2] * inv * inv + cPt[2] * 2 * inv * u + bP[2] * u * u;
+          tW[k] = 0.0022;
+          tA[k] = linkA * Math.sin(Math.PI * u);
+          tC[k][0] = col[0]; tC[k][1] = col[1]; tC[k][2] = col[2];
+        }
+        mesh.pushRibbon(tPts, 9, tW, tC, tA, this.eye);
+      }
+
+      // ~120 tiny sparks flowing along ambient synapse links
+      for (let i = 0; i < this.synSparks.length; i++) {
+        const spk = this.synSparks[i];
+        const [aIdx, bIdx] = this.synEdges[spk.edgeIdx];
+        const rawU = fract(tSec * spk.speed + spk.offset);
+        const u = spk.dirSign > 0 ? rawU : 1.0 - rawU;
+        const pos = M.bezier3(synWorld[aIdx], synCtrl[spk.edgeIdx], synWorld[bIdx], u);
+        pts.push(pos, [1.25, 1.80, 2.10], 0.85, 3.0);
+      }
+
+      // 5. Real fact nodes (crisp double ring + 8px star core + 5 fine fiber tethers)
+      this._buildRealFactNodes(tSec, cs, sn, true);
+    }
+
+    _buildNeuronModeGeometry(tSec, dt) {
+      const M = window.BrainMath;
+      const mesh = this._ribbonMesh;
+      const pts = this._points;
+      const spin = tSec * 0.045;
+      const cs = Math.cos(spin), sn = Math.sin(spin);
+      const tPts = this._buf12Pts;
+      const tW = this._buf12W;
+      const tC = this._buf12C;
+      const tA = this._buf12A;
+      const aPts = this._buf25Pts;
+      const aW = this._buf25W;
+      const aC = this._buf25C;
+      const aA = this._buf25A;
+
+      // Update soma positions & activation decay
+      const somaWorld = [];
+      for (let i = 0; i < this.somas.length; i++) {
+        const s = this.somas[i];
+        s.activation = Math.max(0, s.activation * Math.exp(-dt / 0.35));
+        const rx = s.basePos[0] * cs - s.basePos[2] * sn + Math.sin(tSec * 0.7 + s.phase) * 0.035;
+        const ry = s.basePos[1] + Math.cos(tSec * 0.6 + s.phase) * 0.035;
+        const rz = s.basePos[0] * sn + s.basePos[2] * cs + Math.sin(tSec * 0.8 + s.phase * 1.4) * 0.035;
+        const wp = [rx, ry, rz];
+        somaWorld.push(wp);
+
+        const col = fiberColorFromMix(s.colorMix, 0.75);
+        const act = s.activation;
+        const coreCol = [
+          col[0] * (1.1 + act * 1.1) + act * 0.6,
+          col[1] * (1.1 + act * 1.1) + act * 0.6,
+          col[2] * (1.1 + act * 1.1) + act * 0.5,
+        ];
+        pts.push(wp, coreCol, 0.96, 9.2 + act * 3.5);
+        const breath = 1.0 + 0.06 * Math.sin(tSec * 1.5 + s.phase) + act * 0.28;
+        this._pushCameraRing(wp, s.radius * breath, 0.0045, col, Math.min(0.95, 0.58 + act * 0.38), 20);
+      }
+
+      // Draw multi-level branching dendrites (primary -> secondary -> tertiary)
+      for (let i = 0; i < this.dendrites.length; i++) {
+        const d = this.dendrites[i];
+        const sw = d.level === 1 ? 0.035 : d.level === 2 ? 0.028 : 0.020;
+        const swayX = Math.sin(tSec * 0.9 + d.phase) * sw;
+        const swayY = Math.cos(tSec * 0.8 + d.phase) * sw;
+        const p0 = rotY(d.p0, cs, sn, this._tmpV0);
+        const p1 = rotY(d.p1, cs, sn, this._tmpV1);
+        const p2 = rotY(d.p2, cs, sn, this._tmpV2);
+        const p3 = rotY(d.p3, cs, sn, this._tmpV3);
+        const sAct = this.somas[d.somaIndex].activation;
+
+        const wBase = d.level === 1 ? 0.0068 : d.level === 2 ? 0.0038 : 0.0018;
+        const aBase = (d.level === 1 ? 0.48 : d.level === 2 ? 0.32 : 0.18) + sAct * 0.28;
+        const segs = d.level === 3 ? 4 : 6;
+        const col = fiberColorFromMix(d.colorMix, d.level === 1 ? 0.35 : 0.78);
+
+        for (let k = 0; k <= segs; k++) {
+          const u = k / segs;
+          const pt = M.bezier4(p0, p1, p2, p3, u);
+          tPts[k][0] = pt[0] + swayX * u;
+          tPts[k][1] = pt[1] + swayY * u;
+          tPts[k][2] = pt[2];
+          tW[k] = wBase * (1.0 - 0.55 * u);
+          tA[k] = aBase * (1.0 - 0.72 * u);
+          tC[k][0] = col[0]; tC[k][1] = col[1]; tC[k][2] = col[2];
+        }
+        mesh.pushRibbon(tPts, segs + 1, tW, tC, tA, this.eye);
+      }
+
+      // Draw 80~110 curved long-range axons
+      const axonCtrlWorld = [];
+      for (let i = 0; i < this.axons.length; i++) {
+        const ax = this.axons[i];
+        const aP = somaWorld[ax.a];
+        const bP = somaWorld[ax.b];
+        const c1 = [ax.ctrl1[0] * cs - ax.ctrl1[2] * sn, ax.ctrl1[1], ax.ctrl1[0] * sn + ax.ctrl1[2] * cs];
+        const c2 = [ax.ctrl2[0] * cs - ax.ctrl2[2] * sn, ax.ctrl2[1], ax.ctrl2[0] * sn + ax.ctrl2[2] * cs];
+        axonCtrlWorld.push({ c1, c2 });
+        const col = ax.colorMix > 0.75 ? [0.98, 0.70, 0.26] : [0.08, 0.78, 0.98];
+        const actBoost = Math.max(this.somas[ax.a].activation, this.somas[ax.b].activation) * 0.16;
+        const segs = 14;
+        for (let k = 0; k <= segs; k++) {
+          const u = k / segs;
+          const pt = M.bezier4(aP, c1, c2, bP, u);
+          aPts[k][0] = pt[0]; aPts[k][1] = pt[1]; aPts[k][2] = pt[2];
+          aW[k] = 0.0028;
+          aA[k] = (0.20 + actBoost) * Math.pow(Math.sin(Math.PI * u), 0.7);
+          aC[k][0] = col[0]; aC[k][1] = col[1]; aC[k][2] = col[2];
+        }
+        mesh.pushRibbon(aPts, segs + 1, aW, aC, aA, this.eye);
+      }
+
+      // Spontaneous firing + cascading action-potential impulse simulation
+      if (tSec >= this._nextImpulseAt && this.somas.length > 0) {
+        this._nextImpulseAt = tSec + 0.12 + this._impulseRng() * 0.10;
+        const startSoma = Math.floor(this._impulseRng() * this.somas.length);
+        const outs = this.somaOutgoing[startSoma];
+        if (outs && outs.length > 0) {
+          const pick = outs[Math.floor(this._impulseRng() * outs.length)];
+          this.somas[startSoma].activation = Math.max(this.somas[startSoma].activation, 0.75);
+          this._spawnImpulse(pick.axonIdx, pick.dir, pick.target, 2, false);
+        }
+      }
+
+      for (let i = 0; i < this.impulsePool.length; i++) {
+        const imp = this.impulsePool[i];
+        if (!imp.active) continue;
+        imp.t += dt / Math.max(0.1, imp.duration);
+        if (imp.t >= 1.0) {
+          imp.active = false;
+          const tgt = this.somas[imp.targetSoma];
+          if (tgt) {
+            tgt.activation = 1.0;
+            if (imp.hopsLeft > 0 && (imp.isRecall || this._impulseRng() < 0.45)) {
+              const outs = this.somaOutgoing[imp.targetSoma];
+              if (outs && outs.length > 0) {
+                const nextPick = outs[Math.floor(this._impulseRng() * outs.length)];
+                this._spawnImpulse(nextPick.axonIdx, nextPick.dir, nextPick.target, imp.hopsLeft - 1, imp.isRecall);
+              }
+            }
+          }
+          continue;
+        }
+
+        const ax = this.axons[imp.axonIdx];
+        const aP = somaWorld[ax.a];
+        const bP = somaWorld[ax.b];
+        const { c1, c2 } = axonCtrlWorld[imp.axonIdx];
+        const uHead = imp.dir > 0 ? imp.t : 1.0 - imp.t;
+        const headPos = M.bezier4(aP, c1, c2, bP, uHead);
+        const headCol = imp.isRecall ? [2.1, 1.55, 0.65] : [1.35, 1.90, 2.10];
+        const tailCol = imp.isRecall ? [1.0, 0.72, 0.25] : [0.10, 0.90, 1.00];
+        pts.push(headPos, headCol, 0.98, imp.isRecall ? 5.6 : 4.8);
+
+        for (let k = 0; k < 10; k++) {
+          const f = k / 9;
+          const uu = Math.max(0.0, Math.min(1.0, uHead - imp.dir * k * 0.022));
+          const pt = M.bezier4(aP, c1, c2, bP, uu);
+          tPts[k][0] = pt[0]; tPts[k][1] = pt[1]; tPts[k][2] = pt[2];
+          tW[k] = 0.0070 * (1.0 - f);
+          tA[k] = 0.74 * (1.0 - f);
+          tC[k][0] = tailCol[0]; tC[k][1] = tailCol[1]; tC[k][2] = tailCol[2];
+        }
+        mesh.pushRibbon(tPts, 10, tW, tC, tA, this.eye);
+      }
+
+      // Real fact nodes embedded as highlighted outer neurons connected to nearest somas
+      this._buildRealFactNodes(tSec, cs, sn, false, somaWorld);
+    }
+
+    _buildRealFactNodes(tSec, cs, sn, isFiberMode, somaWorld) {
+      const M = window.BrainMath;
+      const mesh = this._ribbonMesh;
+      const pts = this._points;
+      const tPts = this._buf12Pts;
+      const tW = this._buf12W;
+      const tC = this._buf12C;
+      const tA = this._buf12A;
+
       for (let i = 0; i < this.nodes.length; i++) {
         const n = this.nodes[i];
-        if (n.kind !== "cat") continue;
+        if (n.kind !== "fact") continue;
         const bornScale = easeOutBack(Math.min(1, (tSec - n.bornAt) / 0.4));
-        const rad = 0.14 * bornScale;
-        for (let k = 0; k <= 12; k++) {
-          const ang = (k / 12) * Math.PI * 2;
-          const ca = Math.cos(ang) * rad;
-          const sa = Math.sin(ang) * rad;
-          rPts[k][0] = n.pos[0] + camRight[0] * ca + camUp[0] * sa;
-          rPts[k][1] = n.pos[1] + camRight[1] * ca + camUp[1] * sa;
-          rPts[k][2] = n.pos[2] + camRight[2] * ca + camUp[2] * sa;
-          rW[k] = 0.011;
-          rC[k][0] = n.color[0]; rC[k][1] = n.color[1]; rC[k][2] = n.color[2];
-          rA[k] = 0.65;
-        }
-        mesh.pushRibbon(rPts, rW, rC, rA, this.eye);
-      }
+        const isFlashing = n.flashUntil && tSec < n.flashUntil;
+        const isHot = n === this.hoverNode || n === this.dragNode || n === this.selectedNode;
+        const boost = isFlashing ? 1.28 : isHot ? 1.18 : 1.0;
 
-      // 3. Curved 20-segment Bezier neural bundles + comet light packets
-      const ePts = this._tmpPts21;
-      const eW = this._tmpW21;
-      const eC = this._tmpC21;
-      const eA = this._tmpA21;
-      const cyanEdge = [0.0, 0.85, 1.0];
-      const amberEdge = [0.98, 0.70, 0.25];
-      const packetHeadCol = [0.80, 1.0, 1.0];
+        // Crisp double ring + sharp 8px star core
+        const rInner = 0.088 * bornScale * boost;
+        const rOuter = 0.128 * bornScale * boost;
+        this._pushCameraRing(n.pos, rInner, 0.0040, n.color, 0.88, 24);
+        this._pushCameraRing(n.pos, rOuter, 0.0026, n.color, 0.45, 24);
+        const coreCol = [
+          n.color[0] * 0.9 + 0.75,
+          n.color[1] * 0.9 + 0.75,
+          n.color[2] * 0.9 + 0.75,
+        ];
+        pts.push(n.pos, coreCol, 0.96, 8.0 * bornScale * boost);
 
-      for (let i = 0; i < this.edges.length; i++) {
-        const e = this.edges[i];
-        const aPos = e.a.pos;
-        const bPos = e.b.pos;
-        const diff = M.vSub(bPos, aPos);
-        const dist = M.vLen(diff);
-        const mid = M.vLerp(aPos, bPos, 0.5);
-        let outDir = M.vNorm(mid);
-        if (M.vLen(outDir) < 1e-4) outDir = [0, 1, 0];
-        let tang = M.vNorm(M.vCross(diff, outDir));
-        if (M.vLen(tang) < 1e-4) tang = [1, 0, 0];
-        const sideSign = i % 2 === 0 ? 1 : -1;
-        const arch = M.vAdd(M.vScale(outDir, 0.22 * dist), M.vScale(tang, 0.06 * dist * sideSign));
-        const ctrl = M.vAdd(mid, arch);
-        e.ctrl = ctrl;
-
-        const tension = Math.min(1.0, Math.abs(dist - e.restLen) / Math.max(0.1, e.restLen));
-        const col = M.vLerp(cyanEdge, amberEdge, tension);
-        const bornFade = Math.min(1.0, Math.max(0.0, (tSec - e.b.bornAt) / 0.4));
-        const wGlow = 0.032 + tension * 0.025;
-        const aGlow = (0.13 + tension * 0.20) * bornFade;
-        const wCore = 0.009 + tension * 0.006;
-        const aCore = (0.55 + tension * 0.40) * bornFade;
-
-        for (let k = 0; k <= 20; k++) {
-          const u = k * 0.05;
-          const pt = M.bezier3(aPos, ctrl, bPos, u);
-          ePts[k][0] = pt[0]; ePts[k][1] = pt[1]; ePts[k][2] = pt[2];
-          eW[k] = wGlow;
-          eC[k][0] = col[0]; eC[k][1] = col[1]; eC[k][2] = col[2];
-          eA[k] = aGlow;
-        }
-        mesh.pushRibbon(ePts, eW, eC, eA, this.eye);
-
-        for (let k = 0; k <= 20; k++) {
-          eW[k] = wCore;
-          eA[k] = aCore;
-        }
-        mesh.pushRibbon(ePts, eW, eC, eA, this.eye);
-
-        // 2 comet light packets per neural bundle
-        const speed = e.speedBase + tension * 0.55;
-        for (let j = 0; j < 2; j++) {
-          const u0 = (tSec * speed + j * 0.5 + e.phase) % 1.0;
-          const u1 = (u0 - 0.018 + 1.0) % 1.0;
-          const u2 = (u0 - 0.036 + 1.0) % 1.0;
-          pts.push(M.bezier3(aPos, ctrl, bPos, u0), packetHeadCol, 0.95 * bornFade, 16.0);
-          pts.push(M.bezier3(aPos, ctrl, bPos, u1), col, 0.45 * bornFade, 10.5);
-          pts.push(M.bezier3(aPos, ctrl, bPos, u2), col, 0.20 * bornFade, 7.0);
+        // Fine tether fibers back to surface anchors (Mode A) or nearest somas (Mode B)
+        if (isFiberMode && Array.isArray(n.tetherAnchors)) {
+          for (let ti = 0; ti < n.tetherAnchors.length; ti++) {
+            const ta = n.tetherAnchors[ti];
+            const anc = [ta[0] * cs - ta[2] * sn, ta[1], ta[0] * sn + ta[2] * cs];
+            const mid = M.vLerp(anc, n.pos, 0.5);
+            const ctrl = M.vAdd(mid, [0, 0.12 * (ti % 2 === 0 ? 1 : -1), 0.08]);
+            for (let k = 0; k <= 10; k++) {
+              const u = k / 10;
+              const pt = M.bezier3(anc, ctrl, n.pos, u);
+              tPts[k][0] = pt[0]; tPts[k][1] = pt[1]; tPts[k][2] = pt[2];
+              tW[k] = 0.0028;
+              tA[k] = (isFlashing ? 0.55 : 0.22) * Math.sin(Math.PI * u);
+              tC[k][0] = n.color[0]; tC[k][1] = n.color[1]; tC[k][2] = n.color[2];
+            }
+            mesh.pushRibbon(tPts, 11, tW, tC, tA, this.eye);
+          }
+        } else if (!isFiberMode && somaWorld && Array.isArray(n.nearestSomas)) {
+          for (let siIdx = 0; siIdx < n.nearestSomas.length; siIdx++) {
+            const sp = somaWorld[n.nearestSomas[siIdx]];
+            if (!sp) continue;
+            const mid = M.vLerp(sp, n.pos, 0.5);
+            const ctrl = M.vAdd(mid, [0.10, 0.12 * (siIdx % 2 === 0 ? 1 : -1), 0]);
+            for (let k = 0; k <= 10; k++) {
+              const u = k / 10;
+              const pt = M.bezier3(sp, ctrl, n.pos, u);
+              tPts[k][0] = pt[0]; tPts[k][1] = pt[1]; tPts[k][2] = pt[2];
+              tW[k] = 0.0030;
+              tA[k] = (isFlashing ? 0.62 : 0.28) * Math.sin(Math.PI * u);
+              tC[k][0] = n.color[0]; tC[k][1] = n.color[1]; tC[k][2] = n.color[2];
+            }
+            mesh.pushRibbon(tPts, 11, tW, tC, tA, this.eye);
+          }
         }
       }
 
-      // 4. Recall light-flow pulses (3 waves along 2-segment hub->cat->fact Bezier paths + 3D burst rings & 10 rays)
-      for (let i = 0; i < this.nodes.length; i++) {
-        this.nodes[i]._burstBoost = 0;
-      }
+      // Active recall pulse light streams (uses segmentBezierOnPaths)
       if (this.pulses.length > 0) {
-        const edgeByTargetKey = new Map();
-        for (let i = 0; i < this.edges.length; i++) {
-          const e = this.edges[i];
-          edgeByTargetKey.set(e.b.key, e);
-        }
-        const waveAlphas = [0.95, 0.60, 0.35, 0.20, 0.10];
-        const waveSizes = [22.0, 16.0, 12.0, 9.0, 6.5];
-        const headWarm = [1.0, 0.95, 0.80];
-        const tailCyan = [0.0, 0.88, 1.0];
-        const burstCyan = [0.15, 0.94, 1.0];
-        const burstAmber = [1.0, 0.78, 0.32];
-        const bPts = this._burstRingPts33;
-        const bW = this._burstRingW33;
-        const bC = this._burstRingC33;
-        const bA = this._burstRingA33;
-        const alivePulses = [];
-
+        const alive = [];
+        const origin = [0, 0, 0];
         for (let pIdx = 0; pIdx < this.pulses.length; pIdx++) {
           const pulse = this.pulses[pIdx];
           const elapsed = tSec - pulse.start;
-          if (elapsed > 2.74) continue;
-          alivePulses.push(pulse);
+          if (elapsed > 2.2) continue;
+          alive.push(pulse);
 
           for (let ti = 0; ti < pulse.targets.length; ti++) {
             const target = pulse.targets[ti];
             if (!this.nodeByKey.has(target.key)) continue;
-            const e2 = edgeByTargetKey.get(target.key);
-            const e1 = e2 ? edgeByTargetKey.get(e2.a.key) : null;
-
-            for (let w = 0; w < 3; w++) {
-              const localT = elapsed - w * 0.28;
-              if (localT >= 0 && localT <= 1.1 && e1 && e2) {
-                const prog = (localT / 1.1) * 2.0;
-                for (let h = 0; h < 5; h++) {
-                  const headS = prog - h * 0.045;
-                  if (headS < 0 || headS > 2.0) continue;
-                  for (let tr = 0; tr < 5; tr++) {
-                    const s = headS - tr * 0.022;
-                    if (s < 0 || s > 2.0) continue;
-                    const pt = M.segmentBezierOnPaths(
-                      e1.a.pos, e1.ctrl, e1.b.pos,
-                      e2.a.pos, e2.ctrl, e2.b.pos,
-                      s
-                    );
-                    const col = M.vLerp(headWarm, tailCyan, tr / 4);
-                    pts.push(pt, col, waveAlphas[tr] * (1.0 - h * 0.12), waveSizes[tr]);
+            const anchors = target.tetherAnchors && target.tetherAnchors.length ? target.tetherAnchors : [[0.7, 0.4, 0.4]];
+            const burstCount = Math.min(5, anchors.length);
+            for (let bi = 0; bi < burstCount; bi++) {
+              const ta = anchors[bi];
+              const midAnchor = [ta[0] * cs - ta[2] * sn, ta[1], ta[0] * sn + ta[2] * cs];
+              const c1 = M.vScale(midAnchor, 0.55);
+              const c2 = M.vAdd(M.vLerp(midAnchor, target.pos, 0.5), [0, 0.14, 0.06]);
+              for (let w = 0; w < 2; w++) {
+                const localT = elapsed - w * 0.20 - bi * 0.04;
+                if (localT >= 0 && localT <= 0.78) {
+                  const sProg = (localT / 0.78) * 2.0;
+                  const head = M.segmentBezierOnPaths(origin, c1, midAnchor, midAnchor, c2, target.pos, sProg);
+                  pts.push(head, [2.1, 1.65, 0.75], 0.96, 4.6);
+                  for (let k = 0; k < 6; k++) {
+                    const ss = Math.max(0, sProg - k * 0.055);
+                    const tp = M.segmentBezierOnPaths(origin, c1, midAnchor, midAnchor, c2, target.pos, ss);
+                    tPts[k][0] = tp[0]; tPts[k][1] = tp[1]; tPts[k][2] = tp[2];
+                    tW[k] = 0.006 * (1.0 - k / 5);
+                    tA[k] = 0.65 * (1.0 - k / 5);
+                    tC[k][0] = 0.25; tC[k][1] = 0.92; tC[k][2] = 1.0;
                   }
-                }
-              }
-
-              const burstT = localT - 1.1;
-              if (burstT >= 0 && burstT <= 0.8) {
-                const frac = burstT / 0.8;
-                const fade = 1.0 - frac;
-                target._burstBoost = Math.max(target._burstBoost || 0, 1.4 * fade);
-
-                // Camera-facing 3D expanding ring (32 segments)
-                const toEye = M.vNorm(M.vSub(this.eye, target.pos));
-                let rRight = M.vCross(toEye, [0, 1, 0]);
-                if (M.vLen(rRight) < 1e-4) rRight = M.vCross(toEye, [1, 0, 0]);
-                rRight = M.vNorm(rRight);
-                const rUp = M.vCross(rRight, toEye);
-                const rad = 0.12 + frac * 1.25;
-                const ringCol = M.vLerp(burstAmber, burstCyan, frac);
-                const ringAlpha = 0.85 * fade;
-                for (let k = 0; k <= 32; k++) {
-                  const a = (k / 32) * Math.PI * 2;
-                  const ca = Math.cos(a) * rad;
-                  const sa = Math.sin(a) * rad;
-                  bPts[k][0] = target.pos[0] + rRight[0] * ca + rUp[0] * sa;
-                  bPts[k][1] = target.pos[1] + rRight[1] * ca + rUp[1] * sa;
-                  bPts[k][2] = target.pos[2] + rRight[2] * ca + rUp[2] * sa;
-                  bW[k] = 0.014 * (0.4 + 0.6 * fade);
-                  bC[k][0] = ringCol[0]; bC[k][1] = ringCol[1]; bC[k][2] = ringCol[2];
-                  bA[k] = ringAlpha;
-                }
-                mesh.pushRibbon(bPts, bW, bC, bA, this.eye);
-
-                // 10 radiating temporary short rays
-                const rayLen = 0.10 + 0.40 * fade;
-                for (let rIdx = 0; rIdx < 10; rIdx++) {
-                  const ra = (rIdx / 10) * Math.PI * 2 + w * 0.31;
-                  const ca = Math.cos(ra), sa = Math.sin(ra);
-                  const dirX = rRight[0] * ca + rUp[0] * sa;
-                  const dirY = rRight[1] * ca + rUp[1] * sa;
-                  const dirZ = rRight[2] * ca + rUp[2] * sa;
-                  this._rayPts2[0][0] = target.pos[0] + dirX * 0.06;
-                  this._rayPts2[0][1] = target.pos[1] + dirY * 0.06;
-                  this._rayPts2[0][2] = target.pos[2] + dirZ * 0.06;
-                  this._rayPts2[1][0] = target.pos[0] + dirX * (0.06 + rayLen);
-                  this._rayPts2[1][1] = target.pos[1] + dirY * (0.06 + rayLen);
-                  this._rayPts2[1][2] = target.pos[2] + dirZ * (0.06 + rayLen);
-                  this._rayW2[0] = 0.012 * fade;
-                  this._rayW2[1] = 0.002;
-                  this._rayC2[0][0] = headWarm[0]; this._rayC2[0][1] = headWarm[1]; this._rayC2[0][2] = headWarm[2];
-                  this._rayC2[1][0] = burstCyan[0]; this._rayC2[1][1] = burstCyan[1]; this._rayC2[1][2] = burstCyan[2];
-                  this._rayA2[0] = 0.85 * fade;
-                  this._rayA2[1] = 0.0;
-                  mesh.pushRibbon(this._rayPts2, this._rayW2, this._rayC2, this._rayA2, this.eye);
+                  mesh.pushRibbon(tPts, 6, tW, tC, tA, this.eye);
                 }
               }
             }
+            const waveT = elapsed - 0.75;
+            if (waveT >= 0 && waveT <= 0.85) {
+              const frac = waveT / 0.85;
+              const rad = 0.14 + frac * 0.55;
+              this._pushCameraRing(target.pos, rad, 0.004 * (1.0 - frac * 0.6), [1.0, 0.80, 0.35], 0.80 * (1.0 - frac), 28);
+            }
           }
         }
-        this.pulses = alivePulses;
+        this.pulses = alive;
+      }
+    }
+
+    _buildFrameGeometry(tSec, dt) {
+      this._ribbonMesh.reset();
+      this._points.reset();
+
+      if (this.visualMode === "neuron") {
+        this._buildNeuronModeGeometry(tSec, dt);
+      } else {
+        this._buildFiberModeGeometry(tSec);
       }
 
-      // 5. Node 3-layer soft glowing point sprites
-      for (let i = 0; i < this.nodes.length; i++) {
-        const n = this.nodes[i];
-        if (n.kind === "hub") continue;
-        const bornScale = easeOutBack(Math.min(1, (tSec - n.bornAt) / 0.4));
-        const flashing = n.flashUntil && tSec < n.flashUntil ? 1.0 + 0.55 * Math.sin((n.flashUntil - tSec) * 14) : 1.0;
-        const burstScale = 1.0 + (n._burstBoost || 0);
-        const isHot = n === this.hoverNode || n === this.dragNode || n === this.selectedNode;
-        const kSize = (n.kind === "cat" ? 1.25 : 0.92) * bornScale * flashing * burstScale * (isHot ? 1.25 : 1.0);
-        const brightCore = M.vLerp(n.color, [1.0, 1.0, 1.0], 0.65);
-        pts.push(n.pos, n.color, 0.14, 40.0 * kSize);
-        pts.push(n.pos, n.color, 0.26, 22.0 * kSize);
-        pts.push(n.pos, brightCore, 0.90, 9.5 * kSize);
-        if (isHot || (n.flashUntil && tSec < n.flashUntil) || (n._burstBoost || 0) > 0.05) {
-          pts.push(n.pos, [0.4, 0.96, 1.0], 0.24, 54.0 * kSize);
-        }
-      }
-
-      // 5. 260 deep-space stardust particles rotating gently
-      const ang = tSec * 0.015;
+      // Background deep-space stardust (subtle 2~3px stars)
+      const ang = tSec * 0.012;
       const ca = Math.cos(ang), sa = Math.sin(ang);
-      const starCol = [0.25, 0.55, 0.85];
+      const starCol = [0.28, 0.58, 0.88];
       for (let i = 0; i < this.stardust.length; i++) {
         const st = this.stardust[i];
         const bp = st.basePos;
         const rx = bp[0] * ca - bp[2] * sa;
         const rz = bp[0] * sa + bp[2] * ca;
-        const aTwinkle = st.alpha * (0.75 + 0.25 * Math.sin(tSec * 0.9 + st.phase));
-        pts.push([rx, bp[1], rz], starCol, aTwinkle, st.size);
+        const aTwinkle = st.alpha * (0.75 + 0.25 * Math.sin(tSec * 0.8 + st.phase));
+        this._points.push([rx, bp[1], rz], starCol, aTwinkle, st.size);
       }
     }
 
@@ -1408,65 +1731,49 @@ void main(){
         return false;
       };
 
-      // Hub title above center
-      const hubProj = M.projectToScreen([0, 1.8, 0], this.view, this.proj, cssW, cssH);
-      if (!hubProj.behind) {
-        ctx.font = "bold 11px Consolas, monospace";
-        ctx.fillStyle = "rgba(0, 229, 255, 0.78)";
-        ctx.textAlign = "center";
-        ctx.fillText("NEURAL CORE", hubProj.x, hubProj.y);
-        placed.push({ x: hubProj.x - 44, y: hubProj.y - 12, w: 88, h: 16 });
-      }
-
-      // Sort non-hub nodes so hover/selected/cat draw first, then nearer facts
+      // Draw crisp Chinese labels ONLY for real fact nodes
       const projected = [];
       for (let i = 0; i < this.nodes.length; i++) {
         const n = this.nodes[i];
-        if (n.kind === "hub") continue;
+        if (n.kind !== "fact") continue;
         const p = M.projectToScreen(n.pos, this.view, this.proj, cssW, cssH);
-        if (p.behind || p.x < -30 || p.x > cssW + 30 || p.y < -20 || p.y > cssH + 20) continue;
+        if (p.behind || p.x < 10 || p.x > cssW - 10 || p.y < 24 || p.y > cssH - 22) continue;
         projected.push({ n, p });
       }
       projected.sort((a, b) => {
-        const pa = a.n === this.hoverNode || a.n === this.selectedNode ? 0 : a.n.kind === "cat" ? 1 : 2;
-        const pb = b.n === this.hoverNode || b.n === this.selectedNode ? 0 : b.n.kind === "cat" ? 1 : 2;
+        const pa = a.n === this.hoverNode || a.n === this.selectedNode ? 0 : 1;
+        const pb = b.n === this.hoverNode || b.n === this.selectedNode ? 0 : 1;
         if (pa !== pb) return pa - pb;
         return a.p.depth - b.p.depth;
       });
 
-      let factLabels = 0;
       for (let i = 0; i < projected.length; i++) {
         const { n, p } = projected[i];
-        if (n === this.hoverNode || n === this.selectedNode) {
+        const isHot = n === this.hoverNode || n === this.selectedNode;
+        if (isHot) {
           ctx.beginPath();
-          ctx.arc(p.x, p.y, 14, 0, Math.PI * 2);
-          ctx.strokeStyle = "rgba(0, 229, 255, 0.80)";
+          ctx.arc(p.x, p.y, 15, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(0, 229, 255, 0.85)";
           ctx.lineWidth = 1.4;
           ctx.stroke();
         }
-        if (n.kind === "fact" && factLabels >= 30 && n !== this.hoverNode && n !== this.selectedNode) {
-          continue;
-        }
-        const text = n.kind === "cat" ? n.label : String(n.full || n.label || "").slice(0, 8);
+        const text = String(n.full || n.label || "").slice(0, 10);
         if (!text) continue;
-        const estW = Math.max(36, text.length * 10 + 8);
-        const estH = 15;
-        const lx = p.x - estW * 0.5;
-        const ly = p.y + 12;
-        if (n !== this.hoverNode && n !== this.selectedNode && overlaps(lx, ly, estW, estH)) {
-          continue;
-        }
-        placed.push({ x: lx, y: ly, w: estW, h: estH });
+        ctx.font = "12px 'Microsoft YaHei UI', sans-serif";
+        const twText = Math.max(44, ctx.measureText(text).width + 10);
+        const thText = 18;
+        const lx = Math.max(6, Math.min(cssW - twText - 6, p.x - twText * 0.5));
+        const ly = p.y + 14;
+        if (!isHot && overlaps(lx, ly, twText, thText)) continue;
+        placed.push({ x: lx, y: ly, w: twText, h: thText });
+
         ctx.textAlign = "center";
-        if (n.kind === "cat") {
-          ctx.font = "bold 11px 'Microsoft YaHei UI', sans-serif";
-          ctx.fillStyle = "rgba(216, 246, 255, 0.85)";
-        } else {
-          ctx.font = "11px 'Microsoft YaHei UI', sans-serif";
-          ctx.fillStyle = n === this.hoverNode || n === this.selectedNode ? "rgba(232, 252, 255, 0.96)" : "rgba(168, 216, 255, 0.72)";
-          factLabels++;
-        }
-        ctx.fillText(text, p.x, ly + 11);
+        ctx.lineWidth = 3.0;
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = "rgba(4, 10, 22, 0.92)";
+        ctx.strokeText(text, lx + twText * 0.5, ly + 13);
+        ctx.fillStyle = isHot ? "#ffffff" : "#d8f4ff";
+        ctx.fillText(text, lx + twText * 0.5, ly + 13);
       }
     }
 
@@ -1489,11 +1796,10 @@ void main(){
         this.canvas.height = targetH;
       }
 
-      const dt = Math.min(0.05, Math.max(0, (nowMs - this._lastMs) * 0.001));
+      const dt = Math.min(0.05, Math.max(0.001, (nowMs - this._lastMs) * 0.001));
       this._lastMs = nowMs;
       const tSec = (nowMs - this._startMs) * 0.001;
 
-      // FPS counter
       this._fpsFrames++;
       if (nowMs - this._fpsLastMs >= 1000) {
         this.fps = Math.round((this._fpsFrames * 1000) / Math.max(1, nowMs - this._fpsLastMs));
@@ -1501,12 +1807,10 @@ void main(){
         this._fpsLastMs = nowMs;
       }
 
-      // Pulse decay & core amplitude
-      this.pulseLevel *= 0.96;
+      this.pulseLevel *= 0.95;
       if (this.pulseLevel < 0.001) this.pulseLevel = 0;
-      this.currentAmp = 0.12 + 0.10 * this.pulseLevel;
+      this.currentAmp = 0.09 + 0.08 * this.pulseLevel;
 
-      // Camera inertia when not dragging orbit
       if (!this.pointerState || this.pointerState.mode !== "orbit") {
         this.yaw += this.velYaw;
         this.pitch = Math.max(-1.2, Math.min(1.2, this.pitch + this.velPitch));
@@ -1526,7 +1830,6 @@ void main(){
       this.view = M.mat4LookAt(this.eye, this.center, [0, 1, 0]);
       this.proj = M.mat4Perspective(this.fov, targetW / Math.max(1, targetH), 0.1, 100.0);
 
-      // Fixed-step physics accumulator (1/60s, max 2 substeps)
       this._physAcc += dt;
       let steps = 0;
       while (this._physAcc >= 1 / 60 && steps < 2) {
@@ -1536,35 +1839,32 @@ void main(){
       }
       if (steps === 2 && this._physAcc > 0.05) this._physAcc = 0;
 
-      this._buildFrameGeometry(tSec);
+      this._buildFrameGeometry(tSec, dt);
       this._rebuildBloomTargets(targetW, targetH);
 
       const gl = this.gl;
       let drawCalls = 0;
       if (this.bloomEnabled && this.sceneRT && this.halfRT0 && this.halfRT1 && this.quarterRT0 && this.quarterRT1) {
-        // Pass 1: Render 3D scene into offscreen sceneRT
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneRT.fbo);
         gl.viewport(0, 0, this.sceneRT.w, this.sceneRT.h);
         drawCalls += this._renderScene(tSec, this.sceneRT.h);
 
-        // Pass 2: Bloom extract + multi-scale separable Gaussian blur + tonemap composite
         gl.disable(gl.DEPTH_TEST);
         gl.disable(gl.BLEND);
         gl.depthMask(false);
         gl.bindVertexArray(this.quadVao);
 
-        // Bright pass -> halfRT0
+        // Bright pass (strict threshold 0.85 so normal fine fibers stay razor-sharp!)
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.halfRT0.fbo);
         gl.viewport(0, 0, this.halfRT0.w, this.halfRT0.h);
         gl.useProgram(this.progBright);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this.sceneRT.tex);
         gl.uniform1i(this.uBright.tex, 0);
-        gl.uniform1f(this.uBright.threshold, 0.32);
+        gl.uniform1f(this.uBright.threshold, 0.85);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         drawCalls++;
 
-        // Half-res separable blur H then V
         gl.useProgram(this.progBlur);
         gl.uniform1i(this.uBlur.tex, 0);
 
@@ -1582,17 +1882,16 @@ void main(){
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         drawCalls++;
 
-        // Downsample halfRT0 -> quarterRT1 (threshold 0)
+        // Quarter downsample with threshold 0.25
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.quarterRT1.fbo);
         gl.viewport(0, 0, this.quarterRT1.w, this.quarterRT1.h);
         gl.useProgram(this.progBright);
         gl.bindTexture(gl.TEXTURE_2D, this.halfRT0.tex);
         gl.uniform1i(this.uBright.tex, 0);
-        gl.uniform1f(this.uBright.threshold, 0.0);
+        gl.uniform1f(this.uBright.threshold, 0.25);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         drawCalls++;
 
-        // Quarter-res separable blur (2 rounds H/V for soft glow)
         gl.useProgram(this.progBlur);
         gl.uniform1i(this.uBlur.tex, 0);
         for (let r = 0; r < 2; r++) {
@@ -1611,7 +1910,6 @@ void main(){
           drawCalls++;
         }
 
-        // Composite to default framebuffer
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.viewport(0, 0, targetW, targetH);
         gl.useProgram(this.progComposite);
@@ -1639,47 +1937,52 @@ void main(){
       }
 
       this._lastDrawCalls = drawCalls;
-
       this._drawLabels(rect.width, rect.height, dpr);
 
       if (this.hudEl && nowMs - this._hudLastMs >= 250) {
         this._hudLastMs = nowMs;
-        this.hudEl.textContent = `3D CORTEX · 节点 ${this.nodes.length} · 突触 ${this.edges.length} · FPS ${this.fps}`;
+        const factCount = Math.max(0, this.nodes.length - 1);
+        if (this.visualMode === "neuron") {
+          const totalBranches = this.dendrites.length + this.axons.length;
+          this.hudEl.textContent = `3D NEURON · 神经元 ${this.somas.length} · 树突/轴突 ${totalBranches} · 记忆 ${factCount} · FPS ${this.fps}`;
+        } else {
+          this.hudEl.textContent = `3D FIBER · 光纤 ${this.fibers.length} · 突触连线 ${this.synEdges.length} · 记忆 ${factCount} · FPS ${this.fps}`;
+        }
       }
     }
 
     _renderScene(tSec, viewH) {
       const gl = this.gl;
       let drawCalls = 0;
-      gl.clearColor(0.004, 0.010, 0.022, 1.0);
+      gl.clearColor(0.005, 0.011, 0.025, 1.0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-      // 1. Opaque neural core sphere (writes depth)
       gl.enable(gl.DEPTH_TEST);
-      gl.disable(gl.BLEND);
-      gl.depthMask(true);
-      gl.useProgram(this.progCore);
-      gl.uniformMatrix4fv(this.uCore.view, false, this.view);
-      gl.uniformMatrix4fv(this.uCore.proj, false, this.proj);
-      gl.uniform1f(this.uCore.time, tSec);
-      gl.uniform1f(this.uCore.amp, this.currentAmp);
-      gl.uniform1f(this.uCore.radius, 1.35);
-      gl.uniform3fv(this.uCore.eye, this.eye);
-      gl.uniform1f(this.uCore.hull, 0.0);
-      gl.uniform1f(this.uCore.pulse, this.pulseLevel);
-      gl.bindVertexArray(this.coreVao);
-      gl.drawElements(gl.TRIANGLES, this.coreIndexCount, gl.UNSIGNED_SHORT, 0);
-      drawCalls++;
 
-      // 2. Additive glow hull + ribbons + point sprites
+      // Tiny glowing translucent Fresnel singularity ONLY in fiber mode (radius 0.16, never an opaque disk!)
+      if (this.visualMode === "fiber") {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.depthMask(false);
+        gl.enable(gl.CULL_FACE);
+        gl.useProgram(this.progCore);
+        gl.uniformMatrix4fv(this.uCore.view, false, this.view);
+        gl.uniformMatrix4fv(this.uCore.proj, false, this.proj);
+        gl.uniform1f(this.uCore.time, tSec);
+        gl.uniform1f(this.uCore.amp, this.currentAmp);
+        gl.uniform1f(this.uCore.radius, 0.16);
+        gl.uniform3fv(this.uCore.eye, this.eye);
+        gl.uniform1f(this.uCore.pulse, this.pulseLevel);
+        gl.bindVertexArray(this.coreVao);
+        gl.drawElements(gl.TRIANGLES, this.coreIndexCount, gl.UNSIGNED_SHORT, 0);
+        gl.disable(gl.CULL_FACE);
+        drawCalls++;
+      }
+
+      // Additive transparent fibers, dendrites, axons, rings & sharp pinpoint stars
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
       gl.depthMask(false);
-
-      gl.uniform1f(this.uCore.radius, 1.48);
-      gl.uniform1f(this.uCore.hull, 1.0);
-      gl.drawElements(gl.TRIANGLES, this.coreIndexCount, gl.UNSIGNED_SHORT, 0);
-      drawCalls++;
 
       if (this._ribbonMesh.count > 0) {
         gl.useProgram(this.progRibbon);
@@ -1696,7 +1999,7 @@ void main(){
         gl.useProgram(this.progPoints);
         gl.uniformMatrix4fv(this.uPoints.view, false, this.view);
         gl.uniformMatrix4fv(this.uPoints.proj, false, this.proj);
-        gl.uniform1f(this.uPoints.pointScale, viewH * 0.55);
+        gl.uniform1f(this.uPoints.pointScale, (this.canvas.height / 800.0) * 7.2);
         gl.bindVertexArray(this.pointsVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.pointsVbo);
         gl.bufferData(gl.ARRAY_BUFFER, this._points.data.subarray(0, this._points.count * 8), gl.DYNAMIC_DRAW);
@@ -1721,6 +2024,12 @@ void main(){
         window.removeEventListener("pointerup", this._onPointerUp);
       }
       if (this._onWheel) this.canvas.removeEventListener("wheel", this._onWheel);
+      if (this._modeBtns) {
+        for (const btn of this._modeBtns) {
+          btn.removeEventListener("pointerdown", this._onModeBtnStop);
+          btn.removeEventListener("click", this._onModeBtnClick);
+        }
+      }
       const gl = this.gl;
       if (gl) {
         this._destroyBloomTargets();
@@ -1742,13 +2051,14 @@ void main(){
     }
   }
 
-  /* Preserved 2D Force-Directed Fallback Graph */
+  /* Preserved 2D Crisp Fine-Line Fallback Graph */
   class BrainGraph2D {
     constructor(canvas, onSelect) {
       this.canvas = canvas;
       this.ctx = canvas.getContext("2d");
       this.onSelect = onSelect;
       this.mode = "2d";
+      this.visualMode = "fiber";
       this.nodes = [];
       this.edges = [];
       this.drag = null;
@@ -1758,23 +2068,27 @@ void main(){
       this._rafId = 0;
 
       const labelCanvas = document.getElementById("brain-label-canvas");
-      if (labelCanvas) {
-        labelCanvas.style.display = "none";
-      }
+      if (labelCanvas) labelCanvas.style.display = "none";
       const hudEl = document.getElementById("brain-hud");
-      if (hudEl) {
-        hudEl.textContent = "2D FALLBACK CORTEX";
-      }
+      if (hudEl) hudEl.textContent = "2D FALLBACK CORTEX";
 
       this._bind();
       this._loop = this._loop.bind(this);
       this._rafId = requestAnimationFrame(this._loop);
     }
 
+    setVisualMode(mode) {
+      this.visualMode = mode === "neuron" ? "neuron" : "fiber";
+    }
+
+    getVisualMode() {
+      return this.visualMode;
+    }
+
     setFacts(facts) {
       const w = this.canvas.width || 600, h = this.canvas.height || 400;
       const cx = w / 2, cy = h / 2;
-      const nodes = [{ id: "hub", label: "CORTEX", type: "hub", x: cx, y: cy, vx: 0, vy: 0, r: 22, fixed: true }];
+      const nodes = [{ id: "hub", label: "CORE", type: "hub", x: cx, y: cy, vx: 0, vy: 0, r: 8, fixed: true }];
       const edges = [];
       const cats = {};
 
@@ -1782,12 +2096,12 @@ void main(){
         const cat = f.category || "general";
         if (!cats[cat]) {
           const ang = Object.keys(cats).length * 1.45;
-          cats[cat] = { id: `cat_${cat}`, label: cat.toUpperCase(), type: cat, x: cx + Math.cos(ang) * 110, y: cy + Math.sin(ang) * 90, vx: 0, vy: 0, r: 12 };
+          cats[cat] = { id: `cat_${cat}`, label: cat.toUpperCase(), type: cat, x: cx + Math.cos(ang) * 110, y: cy + Math.sin(ang) * 90, vx: 0, vy: 0, r: 6 };
           nodes.push(cats[cat]);
           edges.push({ a: nodes[0], b: cats[cat], len: 115 });
         }
         const a2 = idx * 0.9;
-        const n = { id: `f_${f.id}`, factId: f.id, label: f.content.slice(0, 16), full: f.content, type: cat, x: cats[cat].x + Math.cos(a2) * 65, y: cats[cat].y + Math.sin(a2) * 65, vx: 0, vy: 0, r: 7 };
+        const n = { id: `f_${f.id}`, factId: f.id, label: f.content.slice(0, 16), full: f.content, type: cat, x: cats[cat].x + Math.cos(a2) * 65, y: cats[cat].y + Math.sin(a2) * 65, vx: 0, vy: 0, r: 5 };
         nodes.push(n);
         edges.push({ a: cats[cat], b: n, len: 70 });
       });
@@ -1797,9 +2111,7 @@ void main(){
 
     pulseRecall(factIds) {
       const until = performance.now() + 1400;
-      (factIds || []).forEach((fid) => {
-        this._flashMap.set(`f_${fid}`, until);
-      });
+      (factIds || []).forEach((fid) => this._flashMap.set(`f_${fid}`, until));
     }
 
     _bind() {
@@ -1809,7 +2121,7 @@ void main(){
       };
       this._onDown = (e) => {
         const p = pos(e);
-        const hit = this.nodes.find((n) => Math.hypot(n.x - p.x, n.y - p.y) < n.r + 8);
+        const hit = this.nodes.find((n) => Math.hypot(n.x - p.x, n.y - p.y) < n.r + 12);
         if (hit) {
           this.drag = hit;
           if (hit.factId && this.onSelect) this.onSelect(hit);
@@ -1818,7 +2130,7 @@ void main(){
       this._onMove = (e) => {
         const p = pos(e);
         if (this.drag && !this.drag.fixed) { this.drag.x = p.x; this.drag.y = p.y; this.drag.vx = 0; this.drag.vy = 0; }
-        this.hover = this.nodes.find((n) => Math.hypot(n.x - p.x, n.y - p.y) < n.r + 8) || null;
+        this.hover = this.nodes.find((n) => Math.hypot(n.x - p.x, n.y - p.y) < n.r + 12) || null;
       };
       this._onUp = () => { this.drag = null; };
       this.canvas.addEventListener("mousedown", this._onDown);
@@ -1830,7 +2142,6 @@ void main(){
       const w = this.canvas.width, h = this.canvas.height;
       const cx = w / 2, cy = h / 2;
       if (this.nodes.length && this.nodes[0].fixed) { this.nodes[0].x = cx; this.nodes[0].y = cy; }
-
       for (let i = 0; i < this.nodes.length; i++) {
         for (let j = i + 1; j < this.nodes.length; j++) {
           const a = this.nodes[i], b = this.nodes[j];
@@ -1868,21 +2179,24 @@ void main(){
         const now = performance.now();
         ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
         for (const e of this.edges) {
-          ctx.strokeStyle = "rgba(0, 229, 255, 0.22)";
-          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = "rgba(0, 229, 255, 0.28)";
+          ctx.lineWidth = 1.0;
           ctx.beginPath(); ctx.moveTo(e.a.x, e.a.y); ctx.lineTo(e.b.x, e.b.y); ctx.stroke();
         }
         for (const n of this.nodes) {
           const col = CAT_COLORS[n.type] || "#38bdf8";
           const isFlash = (this._flashMap.get(n.id) || 0) > now;
-          ctx.beginPath(); ctx.arc(n.x, n.y, n.r + (this.hover === n || isFlash ? 4 : 0), 0, Math.PI * 2);
-          ctx.fillStyle = col;
-          ctx.shadowColor = col; ctx.shadowBlur = this.hover === n || isFlash ? 20 : 12;
-          ctx.fill(); ctx.shadowBlur = 0;
-          ctx.font = n.type === "hub" ? "bold 10px Consolas" : "11px 'Microsoft YaHei UI', sans-serif";
-          ctx.fillStyle = "#e6f4ff";
-          ctx.textAlign = "center";
-          ctx.fillText(n.label, n.x, n.y + n.r + 14);
+          const rr = n.r + (this.hover === n || isFlash ? 3 : 0);
+          ctx.beginPath(); ctx.arc(n.x, n.y, rr + 3, 0, Math.PI * 2);
+          ctx.strokeStyle = col; ctx.lineWidth = 1.2; ctx.stroke();
+          ctx.beginPath(); ctx.arc(n.x, n.y, Math.max(2.5, rr * 0.45), 0, Math.PI * 2);
+          ctx.fillStyle = "#e6faff"; ctx.fill();
+          if (n.factId) {
+            ctx.font = "11px 'Microsoft YaHei UI', sans-serif";
+            ctx.fillStyle = "#d8f4ff";
+            ctx.textAlign = "center";
+            ctx.fillText(n.label, n.x, n.y + rr + 14);
+          }
         }
       }
       this._rafId = requestAnimationFrame(this._loop);
@@ -1927,6 +2241,16 @@ void main(){
       if (typeof this._impl.pulseRecall === "function") {
         return this._impl.pulseRecall(factIds);
       }
+    }
+
+    setVisualMode(mode) {
+      if (typeof this._impl.setVisualMode === "function") {
+        return this._impl.setVisualMode(mode);
+      }
+    }
+
+    getVisualMode() {
+      return typeof this._impl.getVisualMode === "function" ? this._impl.getVisualMode() : "fiber";
     }
 
     getStats() {

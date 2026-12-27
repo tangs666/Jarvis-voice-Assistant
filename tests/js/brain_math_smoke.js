@@ -85,4 +85,45 @@ for (let i = 0; i < 10; i++) {
   assert.equal(r1(), r2());
 }
 
+// 7. Batch 8 procedural geometry: bezier4, buildFiberSpecs, buildSynapseLinks, buildNeuronSpecs
+assert.deepEqual(M.bezier4([0, 0, 0], [1, 2, 0], [2, -2, 0], [3, 0, 0], 0), [0, 0, 0]);
+assert.deepEqual(M.bezier4([0, 0, 0], [1, 2, 0], [2, -2, 0], [3, 0, 0], 1), [3, 0, 0]);
+
+const fibers = M.buildFiberSpecs(480, 20261227);
+assert.equal(fibers.length, 480);
+const kinds = new Set();
+for (const f of fibers) {
+  kinds.add(f.kind);
+  for (const v of [f.p0, f.p1, f.c]) {
+    assert.equal(v.length, 3);
+    assert.ok(v.every((x) => Number.isFinite(x)), "fiber vector must be finite");
+  }
+}
+assert.ok(kinds.has("core_through") && kinds.has("shell_arc") && kinds.has("outer_spike"));
+
+const syn = M.buildSynapseLinks(64, 9001);
+assert.equal(syn.nodes.length, 64);
+assert.ok(syn.edges.length >= 90 && syn.edges.length <= 260, `unexpected syn edges: ${syn.edges.length}`);
+const synSeen = new Set();
+for (const [a, b] of syn.edges) {
+  assert.notEqual(a, b, "no self-loop in synapse links");
+  const key = `${Math.min(a, b)}_${Math.max(a, b)}`;
+  assert.ok(!synSeen.has(key), "no duplicate undirected synapse link");
+  synSeen.add(key);
+}
+
+const neu = M.buildNeuronSpecs(28, 424242);
+assert.equal(neu.somas.length, 28);
+assert.ok(neu.dendrites.some((d) => d.level === 1));
+assert.ok(neu.dendrites.some((d) => d.level === 2));
+assert.ok(neu.dendrites.some((d) => d.level === 3));
+assert.ok(neu.axons.length >= 60 && neu.axons.length <= 120, `unexpected axon count: ${neu.axons.length}`);
+const axSeen = new Set();
+for (const ax of neu.axons) {
+  assert.notEqual(ax.a, ax.b, "no self-loop in axons");
+  const key = `${Math.min(ax.a, ax.b)}_${Math.max(ax.a, ax.b)}`;
+  assert.ok(!axSeen.has(key), "no duplicate axon");
+  axSeen.add(key);
+}
+
 console.log("brain_math smoke ok");
