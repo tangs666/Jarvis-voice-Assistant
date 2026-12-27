@@ -60,6 +60,7 @@ class ExecutionContext:
     confirm_before_send: bool = True
     approved_apps: set[str] = field(default_factory=set)
     on_speak: Callable[[str], Any] | None = None
+    attempt: int = 1
 
 
 class ActionExecutor:
@@ -110,12 +111,17 @@ class ActionExecutor:
         self._last_occlusion = (False, 0, "", "")
 
     def _check_aborted(self, ctx: ExecutionContext) -> StepExecutionResult | None:
+        from jarvis.gui_agent.task_manager import format_pause_reason
+
         if self.emergency_stop.is_stopped:
-            return StepExecutionResult(ok=False, action="aborted", paused=True, error=self.emergency_stop.reason or "已暂停")
+            reason = format_pause_reason(self.emergency_stop.reason or "已暂停")
+            return StepExecutionResult(ok=False, action="aborted", paused=True, error=reason, data={"paused_reason": reason})
         if self.mouse_monitor is not None and self.mouse_monitor.was_triggered:
-            return StepExecutionResult(ok=False, action="aborted", paused=True, error="已暂停，你接管了")
+            reason = format_pause_reason("mouse_takeover")
+            return StepExecutionResult(ok=False, action="aborted", paused=True, error=reason, data={"paused_reason": reason})
         if ctx.token is not None and ctx.token.is_cancelled:
-            return StepExecutionResult(ok=False, action="aborted", paused=True, error=ctx.token.reason or "已暂停")
+            reason = format_pause_reason(ctx.token.reason or "已暂停")
+            return StepExecutionResult(ok=False, action="aborted", paused=True, error=reason, data={"paused_reason": reason})
         return None
 
     async def execute(self, action: GUIAction, ctx: ExecutionContext | None = None) -> StepExecutionResult:
@@ -295,6 +301,17 @@ class ActionExecutor:
             )
 
         if act == ActionType.CHAT_DRAFT:
+            if ctx.attempt > 1:
+                try:
+                    return await self.chat.draft_message(
+                        action.app,
+                        action.contact,
+                        action.text,
+                        token=ctx.token,
+                        is_retry=True,
+                    )
+                except TypeError:
+                    pass
             return await self.chat.draft_message(action.app, action.contact, action.text, token=ctx.token)
 
         if act == ActionType.CHAT_SEND:

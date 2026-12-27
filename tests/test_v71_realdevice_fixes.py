@@ -454,7 +454,10 @@ def test_spacebar_ptt_requires_active_window_and_500ms_hold() -> None:
 
 
 def test_orchestrator_interrupt_maps_human_pause_wording() -> None:
-    assert format_interrupt_pause_reason("hotkey_stop") == "已暂停"
+    assert format_interrupt_pause_reason("hotkey_stop") == "已暂停（急停热键）"
+    assert format_interrupt_pause_reason("user_pause") == "已暂停（界面操作）"
+    assert format_interrupt_pause_reason("orb_click") == "已暂停（界面操作）"
+    assert format_interrupt_pause_reason("mouse_takeover") == "已暂停，你接管了"
     assert format_interrupt_pause_reason("voice_stop:停") == "已暂停（语音指令）"
     assert format_interrupt_pause_reason("voice_barge_in") == "已暂停（检测到你的插话）"
     assert format_interrupt_pause_reason("voice_keyword:停") == "已暂停（检测到你的插话）"
@@ -476,7 +479,9 @@ def test_orchestrator_interrupt_maps_human_pause_wording() -> None:
             for raw_reason, expected_msg in (
                 ("voice_barge_in", "已暂停（检测到你的插话）"),
                 ("ptt_hold", "已暂停（你按了空格接管）"),
-                ("hotkey_stop", "已暂停"),
+                ("hotkey_stop", "已暂停（急停热键）"),
+                ("user_pause", "已暂停（界面操作）"),
+                ("orb_click", "已暂停（界面操作）"),
                 ("voice_stop:停", "已暂停（语音指令）"),
             ):
                 orch.interrupt(raw_reason)

@@ -204,15 +204,19 @@ class MouseTakeoverMonitor:
     def __init__(
         self,
         *,
-        threshold_px: int = 24,
+        threshold_px: int = 80,
         poll_interval_s: float = 0.05,
+        min_sustained_polls: int = 2,
         on_takeover: Callable[[str], None] | None = None,
         cursor_pos_fn: Callable[[], tuple[int, int] | None] | None = None,
+        foreground_hwnd_fn: Callable[[], int] | None = None,
     ) -> None:
         self.threshold_px = max(6, int(threshold_px))
         self.poll_interval_s = max(0.02, float(poll_interval_s))
+        self.min_sustained_polls = max(2, int(min_sustained_polls))
         self._on_takeover = on_takeover
         self._cursor_pos_fn = cursor_pos_fn or _get_cursor_pos
+        self._foreground_hwnd_fn = foreground_hwnd_fn
 
         self._lock = threading.Lock()
         self._running = False
@@ -220,6 +224,7 @@ class MouseTakeoverMonitor:
         self._suppress_until = 0.0
         self._last_pos: tuple[int, int] | None = None
         self._last_poll_ts: float = 0.0
+        self._last_fg_hwnd: int = 0
         self._fast_move_streak: int = 0
         self._thread: threading.Thread | None = None
 
@@ -243,6 +248,14 @@ class MouseTakeoverMonitor:
                 self._last_pos = pos
             self._last_poll_ts = time.monotonic()
 
+    def _read_fg_hwnd(self) -> int:
+        if self._foreground_hwnd_fn is None:
+            return 0
+        try:
+            return int(self._foreground_hwnd_fn() or 0)
+        except Exception:
+            return 0
+
     def start(self) -> None:
         with self._lock:
             if self._running:
@@ -252,6 +265,7 @@ class MouseTakeoverMonitor:
             self._fast_move_streak = 0
             self._last_pos = self._cursor_pos_fn()
             self._last_poll_ts = time.monotonic()
+            self._last_fg_hwnd = self._read_fg_hwnd()
             self._suppress_until = time.monotonic() + 0.25
         self._thread = threading.Thread(target=self._loop, daemon=True, name="JarvisMouseTakeover")
         self._thread.start()
@@ -268,10 +282,22 @@ class MouseTakeoverMonitor:
         pos = self._cursor_pos_fn()
         if pos is None:
             return False
+        fg_hwnd = self._read_fg_hwnd()
         now = time.monotonic()
         with self._lock:
             if self._triggered:
                 return True
+            if self._foreground_hwnd_fn is not None:
+                if self._last_fg_hwnd and fg_hwnd and fg_hwnd != self._last_fg_hwnd:
+                    # User switched to another window to inspect; suppress takeover briefly.
+                    self._last_fg_hwnd = fg_hwnd
+                    self._last_pos = pos
+                    self._last_poll_ts = now
+                    self._fast_move_streak = 0
+                    self._suppress_until = max(self._suppress_until, now + 0.55)
+                    return False
+                if fg_hwnd:
+                    self._last_fg_hwnd = fg_hwnd
             if now < self._suppress_until or self._last_pos is None:
                 self._last_pos = pos
                 self._last_poll_ts = now
@@ -290,8 +316,9 @@ class MouseTakeoverMonitor:
                     self._fast_move_streak = 0
                     return False
                 self._fast_move_streak += 1
-                is_fast_flick = (dist >= self.threshold_px * 1.5) and (dt <= max_fast_dt)
-                is_sustained_fast = (self._fast_move_streak >= 2) and (dt <= max_streak_dt)
+                flick_mult = 2.5 if self.min_sustained_polls >= 3 else 1.5
+                is_fast_flick = (dist >= self.threshold_px * flick_mult) and (dt <= max_fast_dt)
+                is_sustained_fast = (self._fast_move_streak >= self.min_sustained_polls) and (dt <= max_streak_dt)
                 if is_fast_flick or is_sustained_fast:
                     self._triggered = True
                     self._running = False

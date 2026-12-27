@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import queue
 import threading
+import time
 import wave
 from collections import deque
 from collections.abc import Callable
@@ -79,6 +80,7 @@ class AudioPlayer:
         self._current_rms = 0.0
         self._current_text = ""
         self._recent_texts: deque[str] = deque(maxlen=4)
+        self._recent_segments: deque[tuple[float, str]] = deque(maxlen=6)
         self._lock = threading.Lock()
         self._stream_lock = threading.Lock()
         self._stream: object | None = None
@@ -101,12 +103,67 @@ class AudioPlayer:
         with self._lock:
             return self._current_rms
 
+    def _record_segment_locked(self, text: str, *, ts: float | None = None) -> None:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return
+        now = time.monotonic() if ts is None else ts
+        # Refresh timestamp if the same text is already the latest segment
+        if self._recent_segments and self._recent_segments[-1][1] == cleaned:
+            self._recent_segments[-1] = (now, cleaned)
+        else:
+            self._recent_segments.append((now, cleaned))
+        if not self._recent_texts or self._recent_texts[-1] != cleaned:
+            self._recent_texts.append(cleaned)
+
+    def register_text(self, text: str) -> None:
+        """Register upcoming/narrator TTS text immediately so echo guard covers queued speech."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return
+        with self._lock:
+            self._record_segment_locked(cleaned)
+
+    @property
+    def recent_playback_texts(self) -> list[str]:
+        """Return deduplicated current & recent spoken segments (retained >=0.8s after playback)."""
+        now = time.monotonic()
+        with self._lock:
+            playing = self._playing
+            cur = self._current_text.strip()
+            segs = list(self._recent_segments)
+        out: list[str] = []
+
+        def _add(val: str) -> None:
+            v = (val or "").strip()
+            if v and v not in out:
+                out.append(v)
+
+        if playing:
+            for _ts, txt in segs[-4:]:
+                _add(txt)
+            _add(cur)
+            return out
+
+        # Retain segments for 1.0s (>= 0.8s requirement) after playback ends; always include
+        # the last 2 segments while within the post-playback retention window.
+        active = [(ts, txt) for ts, txt in segs if (now - ts) <= 1.0]
+        if active:
+            for _ts, txt in segs[-2:]:
+                _add(txt)
+            for _ts, txt in active:
+                _add(txt)
+        return out
+
     @property
     def playback_text(self) -> str:
         """Current and immediately preceding spoken text for microphone echo checks."""
+        parts = self.recent_playback_texts
+        if parts:
+            return "。".join(parts)
         with self._lock:
-            parts = [*self._recent_texts, self._current_text]
-        return "。".join(p for p in parts if p)
+            fallback = [*self._recent_texts, self._current_text]
+        return "。".join(p for p in fallback if p)
 
     @staticmethod
     def _check_output_available() -> bool:
@@ -128,6 +185,8 @@ class AudioPlayer:
     def enqueue(self, clip: AudioClip) -> None:
         if not self._available:
             return
+        if clip.text:
+            self.register_text(clip.text)
         self._stop_event.clear()
         self.start()
         self._queue.put(clip)
@@ -187,7 +246,7 @@ class AudioPlayer:
             self._playing = False
             self._current_rms = 0.0
             if self._current_text:
-                self._recent_texts.append(self._current_text)
+                self._record_segment_locked(self._current_text)
             self._current_text = ""
         if self._on_level:
             self._on_level(AudioFrameMetrics(rms=0.0, level=0.0, spectrum=[0.0] * 32))
@@ -221,7 +280,7 @@ class AudioPlayer:
                         self._playing = False
                         self._current_rms = 0.0
                         if self._current_text:
-                            self._recent_texts.append(self._current_text)
+                            self._record_segment_locked(self._current_text)
                         self._current_text = ""
                     if self._on_level:
                         self._on_level(AudioFrameMetrics(rms=0.0, level=0.0, spectrum=[0.0] * 32))
@@ -245,8 +304,9 @@ class AudioPlayer:
         with self._lock:
             self._playing = True
             if self._current_text:
-                self._recent_texts.append(self._current_text)
+                self._record_segment_locked(self._current_text)
             self._current_text = clip.text
+            self._record_segment_locked(clip.text)
 
         pos = 0
         total = samples.size

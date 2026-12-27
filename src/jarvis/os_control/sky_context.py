@@ -619,30 +619,58 @@ def text_matches_expected(observed: str, expected: str) -> bool:
     return hits >= needed
 
 
+def _crop_input_box_band(
+    win_img: Image.Image,
+    rect: tuple[int, int, int, int],
+    scale: tuple[float, float],
+    input_xy: tuple[int, int],
+) -> Image.Image | None:
+    left, top, _right, bottom = rect
+    sx, sy = scale
+    pw, ph = win_img.size
+    _ix, iy = input_xy
+    x0_px = max(0, int(round(pw * 0.28)))
+    x1_px = max(x0_px + 40, pw - int(round(16 * sx)))
+    lookback_y = max(int(round(190 * sy)), int(round(ph * 0.22)))
+    lookahead_y = max(95, int(round(ph * 0.07)))
+    y0_log = max(top, iy - lookback_y)
+    y1_log = min(bottom, iy + lookahead_y)
+    y0_px = max(int(round(ph * 0.62)), int(round((y0_log - top) * sy)))
+    y1_px = min(int(round(ph * 0.99)), int(round((y1_log - top) * sy)))
+    if x1_px <= x0_px + 20 or y1_px <= y0_px + 16:
+        return None
+    return win_img.crop((x0_px, y0_px, x1_px, y1_px))
+
+
+def save_input_box_crop(hwnd: int, input_xy: tuple[int, int], dest_path: Path) -> str:
+    """Save the cropped input-box verification region to local disk for failure diagnostics."""
+    win_img, rect, scale = capture_window_image(hwnd)
+    if win_img is None or rect == (0, 0, 0, 0):
+        return ""
+    crop = _crop_input_box_band(win_img, rect, scale, input_xy)
+    if crop is None:
+        return ""
+    try:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        crop.save(dest_path, format="PNG")
+        return str(dest_path)
+    except Exception:
+        return ""
+
+
 def verify_input_box_contains(
     hwnd: int,
     input_xy: tuple[int, int],
     expected_text: str,
 ) -> tuple[bool, str]:
     """Re-capture the input box band via PrintWindow/ImageGrab and OCR-verify expected_text landed."""
-    win_img, rect, (sx, sy) = capture_window_image(hwnd)
+    win_img, rect, scale = capture_window_image(hwnd)
     if win_img is None or rect == (0, 0, 0, 0):
         return False, ""
-    left, top, right, bottom = rect
-    w = max(1, right - left)
-    pw, ph = win_img.size
-    _ix, iy = input_xy
-    x0_px = max(0, int(round(pw * 0.28)))
-    x1_px = max(x0_px + 40, pw - int(round(16 * sx)))
-    # QQNT renders pasted first line near top of composer (~150-200px above Send button)
-    y0_log = max(top, iy - 190)
-    y1_log = min(bottom, iy + 95)
-    y0_px = max(int(round(ph * 0.68)), int(round((y0_log - top) * sy)))
-    y1_px = min(int(round(ph * 0.99)), int(round((y1_log - top) * sy)))
-    if x1_px <= x0_px + 20 or y1_px <= y0_px + 16:
+    crop = _crop_input_box_band(win_img, rect, scale, input_xy)
+    if crop is None:
         return False, ""
     try:
-        crop = win_img.crop((x0_px, y0_px, x1_px, y1_px))
         lines = ocr_pil_image(crop, upscale=2.0)
         if not lines:
             lines = ocr_pil_image(ImageOps.invert(crop.convert("RGB")), upscale=2.0)

@@ -198,7 +198,8 @@ class GUIAgentConfig(BaseModel):
         ]
     )
     mouse_takeover_enabled: bool = True
-    mouse_takeover_threshold_px: int = Field(default=24, ge=8, le=200)
+    mouse_takeover_threshold_px: int = Field(default=80, ge=8, le=300)
+    mouse_takeover_sustained_polls: int = Field(default=4, ge=2, le=20)
     confirm_before_send: bool = True
     allow_public_llm_screen_summary: bool = False
     max_retries_per_step: int = Field(default=2, ge=0, le=5)

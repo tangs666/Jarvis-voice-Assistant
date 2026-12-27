@@ -53,6 +53,15 @@ def is_interrupt_only_command(text: str, interrupt_keywords: list[str]) -> bool:
     return False
 
 
+def _common_suffix_len(a: str, b: str) -> int:
+    n = 0
+    for ca, cb in zip(reversed(a), reversed(b)):
+        if ca != cb:
+            break
+        n += 1
+    return n
+
+
 def _normalize_echo_text(text: str) -> str:
     normalized = unicodedata.normalize("NFKC", text or "").lower()
     return "".join(ch for ch in normalized if ch.isalnum())
@@ -121,6 +130,8 @@ class AudioRecorder:
         is_speaking_fn: Callable[[], bool] | None = None,
         playback_rms_fn: Callable[[], float] | None = None,
         playback_text_fn: Callable[[], str] | None = None,
+        playback_texts_fn: Callable[[], list[str]] | None = None,
+        has_pending_confirm_fn: Callable[[], bool] | None = None,
         enable_energy_barge_in: bool = True,
         voiceprint: VoiceprintVerifier | None = None,
         on_voiceprint_event: Callable[[dict], None] | None = None,
@@ -144,6 +155,8 @@ class AudioRecorder:
         self._is_speaking_fn = is_speaking_fn
         self._playback_rms_fn = playback_rms_fn
         self._playback_text_fn = playback_text_fn
+        self._playback_texts_fn = playback_texts_fn
+        self._has_pending_confirm_fn = has_pending_confirm_fn
         self._enable_energy_barge_in = enable_energy_barge_in
         self._voiceprint = voiceprint
         self._on_voiceprint_event = on_voiceprint_event
@@ -181,6 +194,8 @@ class AudioRecorder:
         self._probe_non_echo_streak = 0
         self._probe_last_non_echo_norm = ""
         self._last_rms = 0.0
+        self._last_submitted_norm = ""
+        self._last_submitted_ts = 0.0
         self._ptt_active = False
         self._ptt_frames: list[np.ndarray] = []
         self._ptt_started_stream = False
@@ -217,7 +232,7 @@ class AudioRecorder:
     def notify_playback_ended(self) -> None:
         now = time.monotonic()
         self._last_speaking_end_ts = now
-        self._echo_protect_until = now + 0.5
+        self._echo_protect_until = now + 0.85
 
     def _build_vad(self, config: AudioConfig) -> AdaptiveVAD | SileroVAD:
         endpoint_ms = self._effective_endpoint_ms(config)
@@ -553,12 +568,60 @@ class AudioRecorder:
         except Exception:
             return ""
 
+    def _playback_segments(self) -> list[str]:
+        segs: list[str] = []
+
+        def _add(val: str) -> None:
+            v = (val or "").strip()
+            if v and v not in segs:
+                segs.append(v)
+
+        if self._playback_texts_fn is not None:
+            try:
+                for item in (self._playback_texts_fn() or []):
+                    _add(str(item))
+            except Exception:
+                pass
+        raw_single = self._playback_text()
+        if raw_single:
+            _add(raw_single)
+            for part in raw_single.split("。"):
+                _add(part)
+        return segs
+
+    def _playback_ref_candidates(self) -> list[str]:
+        segs = self._playback_segments()
+        if not segs:
+            return []
+        cands = list(segs)
+        if len(segs) >= 2:
+            combined_last2 = "。".join(segs[-2:])
+            if combined_last2 not in cands:
+                cands.append(combined_last2)
+            combined_all = "。".join(segs)
+            if combined_all not in cands:
+                cands.append(combined_all)
+        return cands
+
+    def _playback_ref_summary(self) -> str:
+        segs = self._playback_segments()
+        if not segs:
+            return ""
+        return " | ".join(s[:22] for s in segs[-2:])
+
     def _is_playback_echo(self, text: str) -> bool:
-        return is_tts_echo(
-            text,
-            self._playback_text(),
-            threshold=getattr(self.config, "echo_similarity_threshold", 0.80),
-            interrupt_keywords=self.config.interrupt_keywords,
+        cands = self._playback_ref_candidates()
+        if not cands:
+            return False
+        thr = getattr(self.config, "echo_similarity_threshold", 0.80)
+        return any(
+            is_tts_echo(
+                text,
+                ref,
+                threshold=thr,
+                interrupt_keywords=self.config.interrupt_keywords,
+            )
+            for ref in cands
         )
 
     def _confirm_playback_barge(self, reason: str = "voice_barge_in") -> None:
@@ -590,14 +653,36 @@ class AudioRecorder:
         return is_interrupt_only_command(text, self.config.interrupt_keywords)
 
     def _is_probe_stop_echo(self, text: str) -> bool:
-        """Return True when a probe stop keyword is likely echoing the currently playing TTS text."""
+        """Return True when a probe stop keyword is likely echoing any recent TTS segment."""
         if not getattr(self.config, "echo_suppression_enabled", True):
             return False
-        ref = self._playback_text()
-        if not ref:
+        cands = self._playback_ref_candidates()
+        if not cands:
             return False
         thr = float(getattr(self.config, "echo_similarity_threshold", 0.80))
-        return _echo_overlap_score(text, ref) >= thr
+        return any(_echo_overlap_score(text, ref) >= thr for ref in cands)
+
+    def _should_drop_final_transcript(self, text: str, *, now: float | None = None) -> tuple[bool, str]:
+        """Filter single-char noise and trailing ASR duplicate/suffix fragments within 3s."""
+        from jarvis.gui_agent.task_manager import is_confirm_whitelist_utterance
+
+        ts = time.monotonic() if now is None else now
+        norm = _normalize_echo_text(text)
+        is_whitelist = is_confirm_whitelist_utterance(text)
+        if len(norm) <= 1 and not is_whitelist:
+            return True, f"忽略单字/标点语音碎片: text={text!r}"
+
+        if self._last_submitted_norm and (ts - self._last_submitted_ts) <= 3.0:
+            prev = self._last_submitted_norm
+            pending_confirm = bool(self._has_pending_confirm_fn and self._has_pending_confirm_fn())
+            # Allow explicit confirmation replies (e.g. "发送"/"好") right after a draft command.
+            if not (pending_confirm and is_whitelist and norm != prev):
+                if norm in prev or (len(norm) <= 2 and _common_suffix_len(norm, prev) >= 2):
+                    return True, f"忽略重复语音残片: text={text!r} prev={prev!r}"
+
+        self._last_submitted_norm = norm
+        self._last_submitted_ts = ts
+        return False, ""
 
     def _evaluate_probe_partial(self, partial: str, *, rms: float = 0.0, dynamic_thr: float = 0.0) -> str | None:
         """Return confirmed interrupt reason ('voice_keyword:...' or 'voice_barge_in') or None."""
@@ -609,7 +694,7 @@ class AudioRecorder:
                 if self._on_log:
                     self._on_log(
                         f"忽略播报期强词回声: text={cleaned[:16]} rms={rms:.4f} thr={dynamic_thr:.4f} "
-                        f"ref={self._playback_text()[:24]}",
+                        f"ref={self._playback_ref_summary()}",
                         "INFO",
                     )
                 return None
@@ -621,19 +706,30 @@ class AudioRecorder:
             return f"voice_keyword:{cleaned}"
 
         normalized = _normalize_echo_text(cleaned)
-        min_chars = max(1, int(getattr(self.config, "barge_in_min_chars", 4)))
+        min_chars = max(2, int(getattr(self.config, "barge_in_min_chars", 4)))
         if len(normalized) < min_chars:
             self._probe_non_echo_streak = 0
             self._probe_last_non_echo_norm = ""
             return None
 
-        playback_ref = self._playback_text()
         if self._is_playback_echo(cleaned):
             self._probe_non_echo_streak = 0
             self._probe_last_non_echo_norm = ""
             if self._on_log:
                 self._on_log(
-                    f"忽略回声候选: partial={cleaned[:20]} rms={rms:.4f} thr={dynamic_thr:.4f} ref={playback_ref[:24]}",
+                    f"忽略回声候选: partial={cleaned[:20]} rms={rms:.4f} thr={dynamic_thr:.4f} ref={self._playback_ref_summary()}",
+                    "INFO",
+                )
+            return None
+
+        # Confirm barge-in requires ALL THREE: energy above threshold + non-echo + non-single-char.
+        energy_ok = (not self._enable_energy_barge_in) or self._playback_capture_active or (rms >= dynamic_thr)
+        if not energy_ok:
+            self._probe_non_echo_streak = 0
+            self._probe_last_non_echo_norm = ""
+            if self._on_log:
+                self._on_log(
+                    f"播报期能量未过阈（不打断）: partial={cleaned[:20]} rms={rms:.4f} thr={dynamic_thr:.4f} ref={self._playback_ref_summary()}",
                     "INFO",
                 )
             return None
@@ -652,7 +748,7 @@ class AudioRecorder:
             if self._on_log:
                 self._on_log(
                     f"打断确认（稳定非回声）: partial={cleaned[:20]} streak={self._probe_non_echo_streak} "
-                    f"rms={rms:.4f} thr={dynamic_thr:.4f} ref={playback_ref[:24]}",
+                    f"rms={rms:.4f} thr={dynamic_thr:.4f} ref={self._playback_ref_summary()}",
                     "INFO",
                 )
             return "voice_barge_in"
@@ -949,6 +1045,13 @@ class AudioRecorder:
         if self._on_status:
             self._on_status(f"⚡ 识别完成 ({asr_ms}ms): {text[:24]}" if text else "待命聆听中...")
         if text and self._on_transcript:
+            drop, drop_log = self._should_drop_final_transcript(text)
+            if drop:
+                if self._on_log:
+                    self._on_log(drop_log, "INFO")
+                if self._on_status:
+                    self._on_status("待命聆听中...")
+                return
             self._on_transcript(text)
 
     def _process_frame_once(self, frame: np.ndarray) -> None:

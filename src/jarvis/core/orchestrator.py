@@ -13,7 +13,7 @@ from typing import Any
 from jarvis.audio.asr import ASREngine, NullASR, create_asr_engine
 from jarvis.audio.chunker import SentenceChunker
 from jarvis.audio.player import AudioPlayer
-from jarvis.audio.recorder import AudioRecorder
+from jarvis.audio.recorder import AudioRecorder, _normalize_echo_text
 from jarvis.audio.sfx import StarkSFX
 from jarvis.audio.tts import TTSEngine, create_tts_engine
 from jarvis.audio.vad import AudioFrameMetrics
@@ -24,7 +24,7 @@ from jarvis.core.events import EventBus, EventType
 from jarvis.core.latency import LatencyLedger
 from jarvis.core.state import JarvisState, StateMachine
 from jarvis.gui_agent.planner import is_gui_agent_intent
-from jarvis.gui_agent.task_manager import GUITaskManager
+from jarvis.gui_agent.task_manager import GUITaskManager, format_pause_reason, is_confirm_whitelist_utterance
 from jarvis.llm.base import LLMProvider, ToolCallRequest
 from jarvis.llm.factory import create_llm_provider
 from jarvis.memory.personas import detect_role_command, get_persona, list_personas
@@ -151,19 +151,7 @@ def build_search_query(user_text: str, history_records: list[Any] | None = None)
 
 def format_interrupt_pause_reason(reason: str) -> str:
     """Map internal interrupt reason codes to human-readable Chinese pause messages."""
-    r = (reason or "").strip()
-    low = r.lower()
-    if not r or low in ("user", "shutdown", "hotkey_stop") or "hotkey" in low:
-        return "已暂停"
-    if low.startswith("voice_stop"):
-        return "已暂停（语音指令）"
-    if low.startswith(("voice_barge_in", "voice_keyword", "voice_confirmed")):
-        return "已暂停（检测到你的插话）"
-    if low == "ptt_hold":
-        return "已暂停（你按了空格接管）"
-    if any("\u4e00" <= ch <= "\u9fff" for ch in r):
-        return r
-    return "已暂停"
+    return format_pause_reason(reason)
 
 
 def needs_tools(user_text: str, *, has_attachment: bool = False) -> bool:
@@ -264,6 +252,8 @@ class JarvisOrchestrator:
             is_speaking_fn=lambda: self.player.is_playing or self.state_machine.state == JarvisState.SPEAKING,
             playback_rms_fn=lambda: self.player.current_rms,
             playback_text_fn=lambda: self.player.playback_text,
+            playback_texts_fn=lambda: self.player.recent_playback_texts,
+            has_pending_confirm_fn=lambda: self.gui_agent.has_pending_confirm,
             voiceprint=self.voiceprint,
             on_voiceprint_event=self._on_voiceprint_update,
             language=config.asr.language or "zh",
@@ -290,6 +280,8 @@ class JarvisOrchestrator:
         self._pending_chat: PendingChatAction | None = None
         self._turn_seq = 0
         self._turn_first_ms: dict[int, float] = {}
+        self._last_submit_norm: str = ""
+        self._last_submit_ts: float = 0.0
         self._active_turn: TurnContext | None = None
         self._turn_lock = threading.Lock()
         self._speech_epoch: int = 0
@@ -371,7 +363,12 @@ class JarvisOrchestrator:
             self.latency.mark("playback_end")
             self._emit_latency_log()
         if self.state_machine.state == JarvisState.SPEAKING:
-            self.state_machine.transition(JarvisState.IDLE)
+            if self.gui_agent.is_running:
+                self.state_machine.transition(JarvisState.EXECUTING)
+            elif self.gui_agent.has_pending_confirm:
+                self.state_machine.transition(JarvisState.AWAITING_CONFIRM)
+            else:
+                self.state_machine.transition(JarvisState.IDLE)
 
     # ---------- Lifecycle ----------
     def start(self) -> None:
@@ -689,6 +686,7 @@ class JarvisOrchestrator:
     def _speak_async_fire_and_forget(self, text: str) -> None:
         if self.tts_muted or not self._enable_audio_hw or not text:
             return
+        self.player.register_text(text)
         if self._loop and self._loop.is_running():
             epoch = self._speech_epoch
             asyncio.run_coroutine_threadsafe(self._speak_one_shot(text, speech_epoch=epoch), self._loop)
@@ -725,6 +723,22 @@ class JarvisOrchestrator:
         cleaned = text.strip()
         if not cleaned:
             return None
+        if not cleaned.startswith("/"):
+            norm = _normalize_echo_text(cleaned)
+            has_confirm = bool(
+                self.gui_agent.has_pending_confirm
+                or self._pending_chat is not None
+                or bool(getattr(self.guard, "_waiters", None))
+            )
+            if len(norm) <= 1 and not is_confirm_whitelist_utterance(cleaned) and not has_confirm:
+                self.events.log(f"忽略单字/标点无效输入: {cleaned!r}", "INFO")
+                return None
+            now_m = time.monotonic()
+            if norm and norm == self._last_submit_norm and (now_m - self._last_submit_ts) <= 2.0:
+                self.events.log(f"忽略 2s 内重复输入: {cleaned!r}", "INFO")
+                return None
+            self._last_submit_norm = norm
+            self._last_submit_ts = now_m
         if self._loop is None or not self._loop.is_running():
             self.start()
         assert self._loop is not None
@@ -1716,6 +1730,7 @@ class JarvisOrchestrator:
                     for sentence in chunker.push(chunk.delta_text):
                         if epoch != self._speech_epoch or self.tts_muted or turn.token.is_cancelled:
                             break
+                        self.player.register_text(sentence)
                         t = asyncio.create_task(self.tts.synthesize(sentence, token=turn.token))
                         tts_tasks.append(t)
                         self._speech_tasks.add(t)
@@ -1753,6 +1768,7 @@ class JarvisOrchestrator:
         epoch = self._speech_epoch if speech_epoch is None else speech_epoch
         if epoch != self._speech_epoch:
             return
+        self.player.register_text(text)
         cur_task = asyncio.current_task()
         if cur_task is not None:
             self._speech_tasks.add(cur_task)

@@ -231,6 +231,7 @@ class StepLogEntry(BaseModel):
     screenshot_path: str | None = None
     attempt: int = 1
     latency_ms: float = 0.0
+    data: dict[str, Any] = Field(default_factory=dict)
 
 
 class TaskStatus(str, Enum):

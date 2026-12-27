@@ -51,7 +51,7 @@ _PURE_PAUSE_RE = re.compile(r"^(?:停一下|先停一下|停止|停下来|等一
 _RESUME_RE = re.compile(r"^(?:继续|你继续|你继续吧|恢复|接着做|继续执行)[吧啊呀。！!\s]*$")
 _SUPPLEMENT_RE = re.compile(r"(顺便|再帮我|还要|同时|顺带)")
 _REPLAY_QUERY_RE = re.compile(r"(刚才那几步|重放给我看|操作回放|回放一下|重放步骤)")
-_CONFIRM_YES_RE = re.compile(r"^(?:发送|发出去|确认发送|确认|允许|可以|好的|发吧|直接发|发过去|嗯发吧|临时隐藏|隐藏|隐藏它|替换|确认替换|补全|确认补全)[吧啊。！!]*$")
+_CONFIRM_YES_RE = re.compile(r"^(?:发送|发出去|确认发送|确认|允许|可以|好的|好|对|是|嗯|发|发吧|直接发|发过去|嗯发吧|临时隐藏|隐藏|隐藏它|替换|确认替换|补全|确认补全)[吧啊。！!]*$")
 
 
 def is_progress_query(text: str) -> bool:
@@ -60,9 +60,45 @@ def is_progress_query(text: str) -> bool:
     if not t:
         return False
     return bool(_PROGRESS_QUERY_RE.search(t) and not _ACTION_VERB_RE.search(t))
-_CONFIRM_NO_RE = re.compile(r"^(?:取消|不发|不要发|别发|算了|拒绝|不允许)[吧啊。！!]*$")
+_CONFIRM_NO_RE = re.compile(r"^(?:取消|不|不发|不要发|别发|算了|拒绝|不允许)[吧啊。！!]*$")
 _CLEAR_RE = re.compile(r"^(?:清空|清空输入框|删掉|全删|清掉)[吧啊。！!]*$")
 _READ_DRAFT_RE = re.compile(r"^(?:先念一遍|念一遍|读一下|读一遍|念给我听)[吧啊。！!]*$")
+
+
+def is_confirm_whitelist_utterance(text: str) -> bool:
+    """Return True when utterance matches the shared confirmation/cancel/clear/read-draft whitelist."""
+    t = (text or "").strip().strip("。！？，,.!?、；; \t\r\n")
+    if not t:
+        return False
+    return bool(
+        _CONFIRM_YES_RE.match(t)
+        or _CONFIRM_NO_RE.match(t)
+        or _CLEAR_RE.match(t)
+        or _READ_DRAFT_RE.match(t)
+    )
+
+
+def format_pause_reason(reason: str) -> str:
+    """Map internal interrupt/pause reason codes to clear, traceable Chinese messages."""
+    r = (reason or "").strip()
+    low = r.lower()
+    if not r or low in ("user", "shutdown"):
+        return "已暂停"
+    if low in ("user_pause", "orb_click"):
+        return "已暂停（界面操作）"
+    if low == "hotkey_stop" or "hotkey" in low:
+        return "已暂停（急停热键）"
+    if low == "mouse_takeover":
+        return "已暂停，你接管了"
+    if low.startswith("voice_stop"):
+        return "已暂停（语音指令）"
+    if low.startswith(("voice_barge_in", "voice_keyword", "voice_confirmed")):
+        return "已暂停（检测到你的插话）"
+    if low == "ptt_hold":
+        return "已暂停（你按了空格接管）"
+    if any("\u4e00" <= ch <= "\u9fff" for ch in r):
+        return r
+    return "已暂停"
 
 
 def classify_mid_task_input(text: str) -> str:
@@ -126,7 +162,9 @@ class GUITaskManager:
         self.emergency_stop = EmergencyStopController(on_stop=self._on_emergency_stop)
         self.mouse_monitor = MouseTakeoverMonitor(
             threshold_px=g.mouse_takeover_threshold_px,
+            min_sustained_polls=g.mouse_takeover_sustained_polls,
             on_takeover=self._on_mouse_takeover,
+            foreground_hwnd_fn=self._current_fg_hwnd,
         )
         self.whitelist = AppWhitelistGuard(list(g.allowed_apps))
 
@@ -141,7 +179,7 @@ class GUITaskManager:
                 default_mode=g.browser_mode,
                 on_announce=self.narrator.announce_progress,
             )
-            self.chat = ChatAdapter(self.desktop, self.launcher, self.sensor)
+            self.chat = ChatAdapter(self.desktop, self.launcher, self.sensor, screenshot_dir=shot_dir)
             video = VideoAdapter(self.desktop, self.launcher, browser, self.sensor)
             files = FileDesktopAdapter(self.desktop, self.launcher, self.sensor, screenshot_dir=shot_dir)
             self.executor = ActionExecutor(
@@ -225,6 +263,13 @@ class GUITaskManager:
         except Exception:
             return None
 
+    def _current_fg_hwnd(self) -> int:
+        try:
+            win = self.sensor.get_active_window_meta()
+            return int(getattr(win, "hwnd", 0) or 0) if win is not None else 0
+        except Exception:
+            return 0
+
     def _current_focus_key(self) -> str:
         try:
             win = self.sensor.get_active_window_meta()
@@ -245,6 +290,7 @@ class GUITaskManager:
         if llm is not None:
             self.planner.llm = llm
         self.mouse_monitor.threshold_px = max(6, int(g.mouse_takeover_threshold_px))
+        self.mouse_monitor.min_sustained_polls = max(2, int(g.mouse_takeover_sustained_polls))
         self.window_avoidance.margin_px = max(40, int(g.orb_avoid_margin_px))
         self.window_avoidance.demo_test_mode = bool(g.demo_test_mode)
         self.speculative.update_config(g)
@@ -462,19 +508,20 @@ class GUITaskManager:
         return len(self._queue)
 
     def _on_emergency_stop(self, reason: str) -> None:
+        mapped = format_pause_reason(reason)
         self.visual_stream.invalidate("emergency_stop")
         if self._active_token is not None:
-            self._active_token.cancel(reason or "已暂停")
+            self._active_token.cancel(mapped)
         self.mouse_monitor.stop()
         if self._active_task is not None:
             self._active_task.status = TaskStatus.PAUSED
-        self.narrator.announce_paused(reason or "已暂停")
-        self.events.emit(EventType.GUI_TASK_PAUSED, {"reason": reason or "已暂停"})
+        self.narrator.announce_paused(mapped)
+        self.events.emit(EventType.GUI_TASK_PAUSED, {"reason": mapped})
 
     def _on_mouse_takeover(self, reason: str) -> None:
         if not self._running_flag:
             return
-        self.emergency_stop.trigger(reason or "已暂停，你接管了")
+        self.emergency_stop.trigger(format_pause_reason(reason or "mouse_takeover"))
 
     def suspend_for_speech(self) -> None:
         """Soft-pause the next action while keeping the running task redirectable."""
@@ -586,9 +633,10 @@ class GUITaskManager:
         return "；".join(parts)
 
     def pause(self, reason: str = "已暂停") -> dict[str, Any]:
+        mapped = format_pause_reason(reason)
         self.visual_stream.invalidate("pause")
         self._clear_speech_hold()
-        self.emergency_stop.trigger(reason)
+        self.emergency_stop.trigger(mapped)
         return self.status()
 
     def resume(self) -> dict[str, Any]:
@@ -1043,6 +1091,7 @@ class GUITaskManager:
                 max_attempts = 1 + self.config.gui_agent.max_retries_per_step
 
                 for attempt in range(1, max_attempts + 1):
+                    ctx.attempt = attempt
                     visual_check = bool(
                         self.config.gui_agent.continuous_screen
                         and action.action
@@ -1077,12 +1126,22 @@ class GUITaskManager:
                         break
 
                     if res.paused or self.emergency_stop.is_stopped:
+                        raw_reason = (
+                            str(res.data.get("paused_reason") or "").strip()
+                            or (res.error if res.error and res.error != "已暂停" else "")
+                            or self.emergency_stop.reason
+                            or (ctx.token.reason if ctx.token is not None else "")
+                            or "已暂停"
+                        )
+                        pause_reason = format_pause_reason(raw_reason)
+                        res.error = pause_reason
+                        res.data["paused_reason"] = pause_reason
                         with self._state_lock:
                             self._paused_steps = list(self._remaining_steps)
                             self._paused_goal = record.goal
                         record.status = TaskStatus.PAUSED
                         self.logger.log_step(record.task_id, step_idx, action, res, attempt=attempt)
-                        return res.error or self.emergency_stop.reason or "已暂停"
+                        return pause_reason
 
                     if res.sensitive_blocked:
                         record.status = TaskStatus.FAILED

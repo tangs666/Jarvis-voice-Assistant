@@ -39,6 +39,12 @@ class StepLogger:
         self._last_task_id = task_id
         # Privacy hard-rule: never record screenshot path for sensitive-blocked steps
         safe_shot = None if result.sensitive_blocked else screenshot_path
+        safe_data = dict(result.data or {})
+        if result.sensitive_blocked:
+            safe_data.pop("screenshot_path", None)
+            safe_data.pop("crop_screenshot_path", None)
+        if result.paused and not safe_data.get("paused_reason"):
+            safe_data["paused_reason"] = result.error or "已暂停"
         entry = StepLogEntry(
             task_id=task_id,
             step_index=step_index,
@@ -51,6 +57,7 @@ class StepLogger:
             screenshot_path=safe_shot,
             attempt=attempt,
             latency_ms=result.latency_ms,
+            data=safe_data,
         )
         p = self._task_file(task_id)
         p.parent.mkdir(parents=True, exist_ok=True)
