@@ -26,12 +26,12 @@ body::before {
 }
 #gl-canvas, #hud-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 1; }
 #hud-canvas { z-index: 2; }
+body[data-mode="brain"] #gl-canvas, body[data-mode="brain"] #hud-canvas { visibility: hidden; }
 
-/* Glass utility */
+/* Glass utility — 动态 WebGL 之上禁止实时背景模糊（Qt WebEngine 合成器每帧回读 WebGL 帧导致频闪/漏层/掉帧） */
 .glass {
-  background: var(--glass);
-  backdrop-filter: blur(22px) saturate(150%);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  background: linear-gradient(160deg, rgba(9, 19, 36, 0.90), rgba(4, 10, 21, 0.84));
+  background-clip: padding-box;
   border: 1px solid var(--border);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   border-radius: 16px;
@@ -136,7 +136,7 @@ body[data-mode="brain"] .right-chat { opacity: 0; pointer-events: none; }
 .state-tag { font-family: Consolas, monospace; font-size: 11px; letter-spacing: 3px; color: var(--primary); text-shadow: 0 0 18px var(--primary); }
 .subtitle {
   font-size: 15px; line-height: 1.5; padding: 8px 18px; border-radius: 999px;
-  background: rgba(4, 10, 20, 0.55); backdrop-filter: blur(16px); border: 1px solid var(--border);
+  background: rgba(4, 10, 20, 0.84); border: 1px solid var(--border);
   color: var(--text); min-height: 36px; display: flex; align-items: center; justify-content: center;
 }
 
@@ -183,14 +183,14 @@ body[data-mode="brain"] .brain-view { display: grid; }
 .d-reader { flex: 1; overflow-y: auto; background: rgba(0,0,0,0.32); border-radius: 10px; padding: 10px; font-size: 12px; white-space: pre-wrap; color: #cde8ff; border: 1px solid var(--border); }
 
 /* Settings Modal */
-.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.55); backdrop-filter: blur(8px); z-index: 40; display: none; align-items: center; justify-content: center; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.62); z-index: 40; display: none; align-items: center; justify-content: center; }
 .modal-backdrop.open { display: flex; }
 .modal { width: min(600px, 92vw); max-height: 86vh; padding: 20px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; background: rgba(7, 14, 26, 0.90); }
 .form-grid { display: grid; grid-template-columns: 120px 1fr; gap: 10px 12px; align-items: center; font-size: 12px; }
 .form-grid input, .form-grid select { background: rgba(0,0,0,0.45); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; color: var(--text); outline: none; }
 
 /* Drag-Drop overlay */
-.drop-overlay { position: fixed; inset: 0; z-index: 50; background: rgba(0, 229, 255, 0.10); border: 3px dashed var(--secondary); display: none; align-items: center; justify-content: center; font-size: 22px; color: var(--secondary); backdrop-filter: blur(6px); }
+.drop-overlay { position: fixed; inset: 0; z-index: 50; background: rgba(0, 24, 38, 0.72); border: 3px dashed var(--secondary); display: none; align-items: center; justify-content: center; font-size: 22px; color: var(--secondary); }
 .drop-overlay.show { display: flex; }
 
 ::-webkit-scrollbar { width: 5px; }

@@ -24,10 +24,10 @@ def test_brain_math_node_smoke() -> None:
 
 def test_static_assets_wired() -> None:
     index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    math_pos = index_html.find("/static/brain_math.js?v=72")
-    graph_pos = index_html.find("/static/brain_graph.js?v=72")
-    assert math_pos != -1, "brain_math.js?v=72 missing from index.html"
-    assert graph_pos != -1, "brain_graph.js?v=72 missing from index.html"
+    math_pos = index_html.find("/static/brain_math.js?v=73")
+    graph_pos = index_html.find("/static/brain_graph.js?v=73")
+    assert math_pos != -1, "brain_math.js?v=73 missing from index.html"
+    assert graph_pos != -1, "brain_graph.js?v=73 missing from index.html"
     assert math_pos < graph_pos, "brain_math.js must be loaded before brain_graph.js"
     assert 'id="brain-label-canvas"' in index_html
     assert 'id="brain-stage"' in index_html

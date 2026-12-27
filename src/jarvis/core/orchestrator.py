@@ -788,8 +788,9 @@ class JarvisOrchestrator:
         # Auto long-term memory extraction
         if self.config.sentinel.auto_extract_memory:
             for cat, fact in extract_candidate_facts(cleaned):
-                self.memory.remember_fact(fact, category=cat, source="auto")
-                self.events.emit(EventType.MEMORY_UPDATED, {"content": fact, "category": cat})
+                rec = self.memory.remember_fact(fact, category=cat, source="auto")
+                if not getattr(rec, "deduped", False):
+                    self.events.emit(EventType.MEMORY_UPDATED, {"content": fact, "category": cat})
 
         asyncio.run_coroutine_threadsafe(
             self.process_turn(cleaned, turn=turn, speak_reply=speak_reply),

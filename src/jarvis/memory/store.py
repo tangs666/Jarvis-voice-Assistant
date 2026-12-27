@@ -7,6 +7,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,6 +47,7 @@ class FactRecord:
     source: str
     created_at: float
     updated_at: float
+    deduped: bool = False
 
 
 _FTS_TOKEN_RE = re.compile(r"[\w\u4e00-\u9fff]+", re.UNICODE)
@@ -56,6 +58,17 @@ def _sanitize_fts_query(query: str) -> str:
     if not tokens:
         return ""
     return " OR ".join(f'"{tok}"' for tok in tokens[:12])
+
+
+_FACT_KEY_SPACE_RE = re.compile(r"[\s\u3000]+")
+_FACT_KEY_PUNCT_RE = re.compile(r"[，。！？、；：,.!?;:\"'“”‘’（）()\[\]【】{}<>《》\-—_~·…]+")
+
+
+def _normalize_fact_key(text: str) -> str:
+    s = unicodedata.normalize("NFKC", str(text or "")).strip().lower()
+    s = _FACT_KEY_SPACE_RE.sub("", s)
+    s = _FACT_KEY_PUNCT_RE.sub("", s)
+    return s
 
 
 class MemoryStore:
@@ -471,7 +484,36 @@ class MemoryStore:
         text = content.strip()
         cat = category.strip() or "general"
         now = time.time()
+        key = _normalize_fact_key(text)
         with self._lock:
+            existing = None
+            if key:
+                rows = self._conn.execute(
+                    "SELECT id, category, content, source, created_at, updated_at FROM facts ORDER BY id ASC"
+                ).fetchall()
+                for r in rows:
+                    if _normalize_fact_key(r["content"]) == key:
+                        existing = r
+                        break
+            if existing is not None:
+                new_source = str(existing["source"])
+                if new_source == "auto" and str(source) in ("user", "ui", "agent"):
+                    new_source = str(source)
+                self._conn.execute(
+                    "UPDATE facts SET updated_at = ?, source = ? WHERE id = ?",
+                    (now, new_source, int(existing["id"])),
+                )
+                self._conn.commit()
+                return FactRecord(
+                    id=int(existing["id"]),
+                    category=str(existing["category"]),
+                    content=str(existing["content"]),
+                    source=new_source,
+                    created_at=float(existing["created_at"]),
+                    updated_at=now,
+                    deduped=True,
+                )
+
             cur = self._conn.execute(
                 "INSERT INTO facts (category, content, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
                 (cat, text, source, now, now),
@@ -491,7 +533,15 @@ class MemoryStore:
                 name=f"jarvis-embed-fact-{fact_id}",
             )
             t.start()
-        return FactRecord(id=fact_id, category=cat, content=text, source=source, created_at=now, updated_at=now)
+        return FactRecord(
+            id=fact_id,
+            category=cat,
+            content=text,
+            source=source,
+            created_at=now,
+            updated_at=now,
+            deduped=False,
+        )
 
     def _keyword_recall_fact_rows(self, q: str, kw_limit: int) -> list[sqlite3.Row]:
         rows: list[sqlite3.Row] = []

@@ -230,7 +230,7 @@ class JarvisWebServer:
         ]
         facts = [
             {"id": f.id, "category": f.category, "content": f.content, "source": f.source}
-            for f in orch.memory.list_facts(limit=80)
+            for f in orch.memory.list_facts(limit=500)
         ]
         return {
             "version": __version__,
@@ -480,7 +480,7 @@ class JarvisWebServer:
     # ---- Memory Cortex ----
     async def _api_memory_list(self, request: web.Request) -> web.Response:
         q = request.query.get("q", "").strip()
-        facts = self.orchestrator.memory.recall_facts(q, limit=50) if q else self.orchestrator.memory.list_facts(limit=80)
+        facts = self.orchestrator.memory.recall_facts(q, limit=50) if q else self.orchestrator.memory.list_facts(limit=500)
         return web.json_response({"ok": True, "facts": [{"id": f.id, "category": f.category, "content": f.content, "source": f.source} for f in facts]})
 
     async def _api_memory_add(self, request: web.Request) -> web.Response:

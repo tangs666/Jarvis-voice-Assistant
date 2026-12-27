@@ -251,12 +251,30 @@
       this.lastTs = performance.now();
       this.centerOffsetX = 0;
       this.scale = 1.0;
+      this.paused = false;
+      this.contextLost = false;
+      this._lastHudDraw = -1e9;
+      this._lastResizeCheck = 0;
 
       window.addEventListener("mousemove", (e) => {
         const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
         const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
         this.targetTilt = [nx * 0.42, ny * 0.28];
       });
+
+      this.glCanvas.addEventListener("webglcontextlost", (ev) => {
+        ev.preventDefault();
+        this.contextLost = true;
+      });
+      this.glCanvas.addEventListener("webglcontextrestored", () => {
+        this.contextLost = false;
+        try {
+          this._initGL();
+          this._resize();
+        } catch (err) {
+          console.warn("[JarvisWebGLOrb] context restore failed", err);
+        }
+      }, false);
 
       this._initGL();
       this._resize();
@@ -300,21 +318,47 @@
       gl.vertexAttribPointer(pLoc, 3, gl.FLOAT, false, 0, 0);
       this.partCount = N;
 
+      this.uCore = {
+        time: gl.getUniformLocation(this.coreProg, "uTime"),
+        level: gl.getUniformLocation(this.coreProg, "uLevel"),
+        amp: gl.getUniformLocation(this.coreProg, "uAmp"),
+        tilt: gl.getUniformLocation(this.coreProg, "uTilt"),
+        resolution: gl.getUniformLocation(this.coreProg, "uResolution"),
+        scale: gl.getUniformLocation(this.coreProg, "uScale"),
+        color1: gl.getUniformLocation(this.coreProg, "uColor1"),
+        color2: gl.getUniformLocation(this.coreProg, "uColor2"),
+      };
+      this.uPart = {
+        time: gl.getUniformLocation(this.partProg, "uTime"),
+        level: gl.getUniformLocation(this.partProg, "uLevel"),
+        tilt: gl.getUniformLocation(this.partProg, "uTilt"),
+        resolution: gl.getUniformLocation(this.partProg, "uResolution"),
+        scale: gl.getUniformLocation(this.partProg, "uScale"),
+        color1: gl.getUniformLocation(this.partProg, "uColor1"),
+        color2: gl.getUniformLocation(this.partProg, "uColor2"),
+      };
+
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.disable(gl.DEPTH_TEST);
     }
 
     _resize() {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = window.innerWidth, h = window.innerHeight;
-      this.glCanvas.width = w * dpr;
-      this.glCanvas.height = h * dpr;
-      this.hudCanvas.width = w * dpr;
-      this.hudCanvas.height = h * dpr;
-      this.dpr = dpr;
+      const w = Math.max(1, window.innerWidth || 1);
+      const h = Math.max(1, window.innerHeight || 1);
+      const dpr = window.devicePixelRatio || 1;
+      const glScale = Math.min(dpr, 1280 / Math.max(w, h));
+      this.glCanvas.width = Math.max(1, Math.round(w * glScale));
+      this.glCanvas.height = Math.max(1, Math.round(h * glScale));
+      const hudDpr = Math.min(dpr, 1.5);
+      this.hudCanvas.width = Math.max(1, Math.round(w * hudDpr));
+      this.hudCanvas.height = Math.max(1, Math.round(h * hudDpr));
+      this.dpr = hudDpr;
+      this._lastHudDraw = -1e9;
       if (this.gl) this.gl.viewport(0, 0, this.glCanvas.width, this.glCanvas.height);
     }
+
+    setPaused(flag) { this.paused = !!flag; }
 
     setState(st) { this.state = STATE_PALETTES[st] ? st : "IDLE"; }
     setTheme(th) { this.theme = THEME_IDLE[th] ? th : "stark_gold"; }
@@ -426,6 +470,24 @@
     }
 
     _loop(now) {
+      requestAnimationFrame(this._loop);
+      if (this.paused || (typeof document !== "undefined" && document.hidden)) {
+        this.lastTs = now;
+        return;
+      }
+
+      if (now - this._lastResizeCheck > 250) {
+        this._lastResizeCheck = now;
+        const cw = Math.max(1, window.innerWidth || 1);
+        const ch = Math.max(1, window.innerHeight || 1);
+        const dpr = window.devicePixelRatio || 1;
+        const expW = Math.max(1, Math.round(cw * Math.min(dpr, 1280 / Math.max(cw, ch))));
+        const expH = Math.max(1, Math.round(ch * Math.min(dpr, 1280 / Math.max(cw, ch))));
+        if (Math.abs(this.glCanvas.width - expW) > 2 || Math.abs(this.glCanvas.height - expH) > 2) {
+          this._resize();
+        }
+      }
+
       const dt = Math.min(0.05, (now - this.lastTs) / 1000);
       this.lastTs = now;
       const tgt = this._targetColors();
@@ -447,7 +509,7 @@
       this.tilt[1] += (this.targetTilt[1] - this.tilt[1]) * 0.07;
 
       const gl = this.gl;
-      if (gl) {
+      if (gl && !this.contextLost && !gl.isContextLost()) {
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         const res = [this.glCanvas.width, this.glCanvas.height];
@@ -458,14 +520,14 @@
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         gl.useProgram(this.coreProg);
         gl.bindVertexArray(this.coreVao);
-        gl.uniform1f(gl.getUniformLocation(this.coreProg, "uTime"), this.time);
-        gl.uniform1f(gl.getUniformLocation(this.coreProg, "uLevel"), this.level);
-        gl.uniform1f(gl.getUniformLocation(this.coreProg, "uAmp"), this.amp);
-        gl.uniform2fv(gl.getUniformLocation(this.coreProg, "uTilt"), this.tilt);
-        gl.uniform2fv(gl.getUniformLocation(this.coreProg, "uResolution"), res);
-        gl.uniform1f(gl.getUniformLocation(this.coreProg, "uScale"), this.scale * 0.85);
-        gl.uniform3fv(gl.getUniformLocation(this.coreProg, "uColor1"), this.c1);
-        gl.uniform3fv(gl.getUniformLocation(this.coreProg, "uColor2"), this.c2);
+        gl.uniform1f(this.uCore.time, this.time);
+        gl.uniform1f(this.uCore.level, this.level);
+        gl.uniform1f(this.uCore.amp, this.amp);
+        gl.uniform2fv(this.uCore.tilt, this.tilt);
+        gl.uniform2fv(this.uCore.resolution, res);
+        gl.uniform1f(this.uCore.scale, this.scale * 0.85);
+        gl.uniform3fv(this.uCore.color1, this.c1);
+        gl.uniform3fv(this.uCore.color2, this.c2);
         gl.drawElements(gl.TRIANGLES, this.coreCount, gl.UNSIGNED_SHORT, 0);
 
         // Pass 2: 3,200 Additive Orbital Neural Particles
@@ -473,17 +535,19 @@
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
         gl.useProgram(this.partProg);
         gl.bindVertexArray(this.partVao);
-        gl.uniform1f(gl.getUniformLocation(this.partProg, "uTime"), this.time);
-        gl.uniform1f(gl.getUniformLocation(this.partProg, "uLevel"), this.level);
-        gl.uniform2fv(gl.getUniformLocation(this.partProg, "uTilt"), this.tilt);
-        gl.uniform2fv(gl.getUniformLocation(this.partProg, "uResolution"), res);
-        gl.uniform1f(gl.getUniformLocation(this.partProg, "uScale"), this.scale * 0.85);
-        gl.uniform3fv(gl.getUniformLocation(this.partProg, "uColor1"), this.c1);
-        gl.uniform3fv(gl.getUniformLocation(this.partProg, "uColor2"), this.c2);
+        gl.uniform1f(this.uPart.time, this.time);
+        gl.uniform1f(this.uPart.level, this.level);
+        gl.uniform2fv(this.uPart.tilt, this.tilt);
+        gl.uniform2fv(this.uPart.resolution, res);
+        gl.uniform1f(this.uPart.scale, this.scale * 0.85);
+        gl.uniform3fv(this.uPart.color1, this.c1);
+        gl.uniform3fv(this.uPart.color2, this.c2);
         gl.drawArrays(gl.POINTS, 0, this.partCount);
       }
-      this._draw2DOverlay();
-      requestAnimationFrame(this._loop);
+      if (now - this._lastHudDraw >= 32) {
+        this._lastHudDraw = now;
+        this._draw2DOverlay();
+      }
     }
   }
 

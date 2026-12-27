@@ -13,7 +13,7 @@ from jarvis.config import SentinelConfig
 from jarvis.web.keenable_client import KeenableClient
 
 _FACT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("profile", re.compile(r"(?:我叫|我的名字是|你可以叫我)\s*([^\s，。！？,!.]{1,16})")),
+    ("profile", re.compile(r"(?:我的名字是|你可以叫我|我叫(?!你|您|他|她|它|们|大家|人|了|着|醒|停|一声|别))\s*([^\s，。！？,!.]{1,16})")),
     ("preference", re.compile(r"(?:我喜欢|我偏好|我习惯|我常用)\s*([^，。！？.!]{2,40})")),
     ("project", re.compile(r"(?:我正在做|我在开发|我的项目是)\s*([^，。！？.!]{2,50})")),
 ]

@@ -5,6 +5,13 @@
   const brain = new window.BrainGraph($("brain-canvas"), (node) => {
     $("mem-detail").innerHTML = `<b>[${esc(node.type)}]</b> ${esc(node.full)} <button class="btn danger" style="margin-left:8px;padding:2px 8px;" onclick="window._delFact(${node.factId})">删除</button>`;
   });
+  document.addEventListener("visibilitychange", () => {
+    const m = document.body && document.body.dataset ? document.body.dataset.mode : "tactical";
+    orb.setPaused(document.hidden || m === "brain");
+  });
+  if (document.body && document.body.dataset && document.body.dataset.mode === "brain") {
+    orb.setPaused(true);
+  }
 
   const turnBubbles = new Map();
   let cachedPresets = [];
@@ -515,6 +522,7 @@
       const m = btn.dataset.mode;
       document.body.setAttribute("data-mode", m);
       orb.setMode(m);
+      if (orb && typeof orb.setPaused === "function") orb.setPaused(m === "brain");
       if (m === "brain") refreshMemory();
     };
   });

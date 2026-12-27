@@ -475,7 +475,7 @@ void main(){
       this._bloomH = 0;
 
       // Preallocated geometry pools (zero per-frame allocations)
-      this._ribbonMesh = new DynamicMesh(280000);
+      this._ribbonMesh = new DynamicMesh(420000);
       this._points = new DynamicPoints(24000);
       this._buf25Pts = Array.from({ length: 25 }, () => [0, 0, 0]);
       this._buf25W = new Float32Array(25);
@@ -510,12 +510,16 @@ void main(){
       this._rafId = requestAnimationFrame(this._boundLoop);
     }
 
-    _initFiberGeometry() {
+    _initFiberGeometry(fiberCount = 480, synCount = 64) {
       const M = window.BrainMath;
-      this.fibers = M.buildFiberSpecs(480, 20261227);
-      const syn = M.buildSynapseLinks(64, 9001);
+      const fc = Math.max(480, Math.min(960, Math.floor(Number(fiberCount) || 480)));
+      const sc = Math.max(64, Math.min(160, Math.floor(Number(synCount) || 64)));
+      this.fibers = M.buildFiberSpecs(fc, 20261227);
+      const syn = M.buildSynapseLinks(sc, 9001);
       this.synNodes = syn.nodes;
       this.synEdges = syn.edges;
+      this._fiberCount = fc;
+      this._synNodeCount = sc;
 
       // 110 needle-like curved surface spikes
       const dirs = M.fibonacciSphere(110);
@@ -535,10 +539,10 @@ void main(){
         };
       });
 
-      // Precomputed synapse edge spark phases (~120 active sparks)
+      // Precomputed synapse edge spark phases (scales up to 160 active sparks)
       this.synSparks = [];
       const rng2 = M.mulberry32(314159);
-      const maxSparks = Math.min(120, this.synEdges.length);
+      const maxSparks = Math.min(160, this.synEdges.length);
       for (let i = 0; i < maxSparks; i++) {
         this.synSparks.push({
           edgeIdx: Math.floor((i * this.synEdges.length) / Math.max(1, maxSparks)),
@@ -549,9 +553,11 @@ void main(){
       }
     }
 
-    _initNeuronGeometry() {
+    _initNeuronGeometry(somaCount = 28) {
       const M = window.BrainMath;
-      const spec = M.buildNeuronSpecs(28, 424242);
+      const sc = Math.max(28, Math.min(160, Math.floor(Number(somaCount) || 28)));
+      this._somaCount = sc;
+      const spec = M.buildNeuronSpecs(sc, 424242);
       this.somas = spec.somas;
       this.dendrites = spec.dendrites;
       this.axons = spec.axons;
@@ -575,10 +581,12 @@ void main(){
         hopsLeft: 2,
         isRecall: false,
       }));
+      this._impulseCount = 0;
       this._nextImpulseAt = 0.05;
       this._impulseRng = M.mulberry32(778899);
-      // Seed 14 live impulses immediately so first frames already show rich firing activity
-      for (let k = 0; k < 14; k++) {
+      // Seed live impulses immediately so first frames already show rich firing activity
+      const seedCount = Math.min(24, Math.max(14, Math.floor(this.somas.length * 0.35)));
+      for (let k = 0; k < seedCount; k++) {
         const si = k % this.somas.length;
         const outs = this.somaOutgoing[si];
         if (!outs.length) continue;
@@ -587,11 +595,24 @@ void main(){
         imp.active = true;
         imp.axonIdx = pick.axonIdx;
         imp.dir = pick.dir;
-        imp.t = (k / 14) * 0.85;
+        imp.t = (k / seedCount) * 0.85;
         imp.duration = 0.85 + (k % 5) * 0.14;
         imp.targetSoma = pick.target;
         imp.hopsLeft = 2;
         imp.isRecall = false;
+        this._impulseCount++;
+      }
+    }
+
+    _applyGrowth(factCount) {
+      const M = window.BrainMath;
+      if (!M || typeof M.growthTargets !== "function") return;
+      const g = M.growthTargets(factCount);
+      if (g.fibers !== this._fiberCount || g.synNodes !== this._synNodeCount) {
+        this._initFiberGeometry(g.fibers, g.synNodes);
+      }
+      if (g.somas !== this._somaCount) {
+        this._initNeuronGeometry(g.somas);
       }
     }
 
@@ -863,6 +884,7 @@ void main(){
 
       const list = Array.isArray(facts) ? facts : [];
       this.facts = list;
+      this._applyGrowth(list.length);
 
       let hub = prevMap.get("hub");
       if (!hub) {
@@ -1032,7 +1054,12 @@ void main(){
         visualMode: this.visualMode,
         nodes: this.visualMode === "fiber" ? this.synNodes.length + factCount : this.somas.length + factCount,
         edges: this.visualMode === "fiber" ? this.synEdges.length : this.axons.length,
+        somas: this.somas.length,
+        dendrites: this.dendrites.length,
+        axons: this.axons.length,
+        synNodes: this.synNodes.length,
         fibers: this.fibers.length,
+        synEdges: this.synEdges.length,
         facts: factCount,
         fps: this.fps,
         drawCalls: this._lastDrawCalls,
@@ -1578,6 +1605,10 @@ void main(){
       const tC = this._buf12C;
       const tA = this._buf12A;
 
+      const factCount = this.nodes.filter((n) => n.kind === "fact").length;
+      const highDensityFacts = factCount > 60;
+      const maxTethers = factCount > 120 ? 2 : (highDensityFacts ? 3 : 5);
+
       for (let i = 0; i < this.nodes.length; i++) {
         const n = this.nodes[i];
         if (n.kind !== "fact") continue;
@@ -1586,11 +1617,13 @@ void main(){
         const isHot = n === this.hoverNode || n === this.dragNode || n === this.selectedNode;
         const boost = isFlashing ? 1.28 : isHot ? 1.18 : 1.0;
 
-        // Crisp double ring + sharp 8px star core
+        // Crisp double ring (single ring when >60 facts to preserve 60fps) + sharp 8px star core
         const rInner = 0.088 * bornScale * boost;
         const rOuter = 0.128 * bornScale * boost;
-        this._pushCameraRing(n.pos, rInner, 0.0040, n.color, 0.88, 24);
-        this._pushCameraRing(n.pos, rOuter, 0.0026, n.color, 0.45, 24);
+        this._pushCameraRing(n.pos, rInner, 0.0040, n.color, 0.88, highDensityFacts ? 16 : 24);
+        if (!highDensityFacts) {
+          this._pushCameraRing(n.pos, rOuter, 0.0026, n.color, 0.45, 24);
+        }
         const coreCol = [
           n.color[0] * 0.9 + 0.75,
           n.color[1] * 0.9 + 0.75,
@@ -1600,7 +1633,8 @@ void main(){
 
         // Fine tether fibers back to surface anchors (Mode A) or nearest somas (Mode B)
         if (isFiberMode && Array.isArray(n.tetherAnchors)) {
-          for (let ti = 0; ti < n.tetherAnchors.length; ti++) {
+          const tLimit = Math.min(maxTethers, n.tetherAnchors.length);
+          for (let ti = 0; ti < tLimit; ti++) {
             const ta = n.tetherAnchors[ti];
             const anc = [ta[0] * cs - ta[2] * sn, ta[1], ta[0] * sn + ta[2] * cs];
             const mid = M.vLerp(anc, n.pos, 0.5);

@@ -348,6 +348,15 @@
     return { nodes, edges };
   }
 
+  function growthTargets(factCount) {
+    const n = Math.max(0, Math.min(400, Math.floor(Number(factCount) || 0)));
+    return {
+      somas: Math.min(160, 28 + Math.floor(n * 1.25)),
+      fibers: Math.min(960, 480 + n * 4),
+      synNodes: Math.min(160, 64 + Math.round(n * 0.8)),
+    };
+  }
+
   function buildNeuronSpecs(somaCount, seed) {
     const count = Math.max(2, somaCount | 0);
     const rng = mulberry32(seed == null ? 424242 : seed);
@@ -392,7 +401,7 @@
     const dendrites = [];
     for (let si = 0; si < somas.length; si++) {
       const soma = somas[si];
-      const primCount = 7 + (si % 3); // 7..9 primary dendrites
+      const primCount = count <= 40 ? 7 + (si % 3) : (count <= 90 ? 5 + (si % 2) : 3 + (si % 2));
       const pDirs = fibonacciSphere(primCount);
       for (let pi = 0; pi < primCount; pi++) {
         const dir = vNorm(vAdd(pDirs[pi], vScale(_randUnit(rng), 0.35)));
@@ -469,7 +478,8 @@
       }
     }
 
-    // Build 80~110 curved long-range axons between distinct somas
+    // Build curved long-range axons between distinct somas (scales dynamically with somaCount)
+    const maxAxons = Math.min(480, Math.round(count * 3.8));
     const axonSet = new Set();
     const axons = [];
     for (let i = 0; i < somas.length; i++) {
@@ -514,9 +524,9 @@
           colorMix: rng(),
           phase: rng() * Math.PI * 2.0,
         });
-        if (axons.length >= 106) break;
+        if (axons.length >= maxAxons) break;
       }
-      if (axons.length >= 106) break;
+      if (axons.length >= maxAxons) break;
     }
 
     return { somas, dendrites, axons };
@@ -547,6 +557,7 @@
     mulberry32,
     buildFiberSpecs,
     buildSynapseLinks,
+    growthTargets,
     buildNeuronSpecs,
   };
 
